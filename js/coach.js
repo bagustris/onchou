@@ -1,0 +1,240 @@
+// coach.js -- client for the optional server-side pronunciation coach
+// (VOICEVOX Nemo reference audio + alignment-based scoring + LLM feedback).
+//
+// The app must behave exactly as it always has when there is no coach. That
+// is not a nicety: the same files are deployed both to GitHub Pages, where
+// no API exists at all, and into the Space's own container, where one does.
+// So every entry point here is written to fail quietly and let the caller
+// fall back to `ReferenceAudio` + the client-side pitch pipeline.
+//
+// Pure helpers (URL building, availability logic, response shaping) also run
+// in Node for testing; anything touching fetch/Audio is browser-only --
+// matching the split js/reference-audio.js already uses.
+(function (root, factory) {
+  if (typeof module === 'object' && module.exports) module.exports = factory();
+  else root.Coach = factory();
+})(typeof self !== 'undefined' ? self : this, function () {
+  'use strict';
+
+  // Same-origin by design: the app and the API are served by one container,
+  // which is what removes CORS and any backend-URL setting from the picture.
+  var BASE = '/api';
+
+  // How long to wait on the health probe. A sleeping free Space takes 30-60s
+  // to resume, which is far too long to block the first paint on -- so the
+  // probe gives up quickly and the coach simply appears later, once /warm
+  // reports ready.
+  var HEALTH_TIMEOUT_MS = 4000;
+  var WARM_POLL_MS = 5000;
+  var WARM_MAX_WAIT_MS = 120000;
+
+  var state = {
+    available: false,
+    checked: false,
+    warming: false,
+    health: null,
+  };
+
+  function supported() {
+    return typeof fetch === 'function' && typeof FormData === 'function';
+  }
+
+  // --- pure helpers (tested in Node) ------------------------------------
+
+  // Builds the reference-audio URL. Exported mainly so the test can assert
+  // the query is encoded correctly -- a kana reading in a URL is exactly the
+  // sort of thing that silently breaks when concatenated by hand.
+  function referenceUrl(word, styleId) {
+    if (!word || !word.reading) return null;
+    var params = new URLSearchParams({
+      reading: word.reading,
+      accentNum: String(word.accentNum),
+      styleId: String(styleId == null ? 0 : styleId),
+      // Without this the server would frame the word with the noun suffix
+      // while the prompt showed the verb one.
+      pos: word.pos || DEFAULT_POS,
+    });
+    return BASE + '/reference?' + params.toString();
+  }
+
+  // The carrier frames, keyed by the `pos` field data/words.json carries.
+  // Must match server/accent.py's FRAMES, or the learner is prompted to say
+  // one sentence while the reference says another.
+  //
+  // Duplicated rather than fetched because the UI needs the prompt before any
+  // request has been made -- and because the whole sentence is what the
+  // learner is asked to say, not the bare word.
+  var FRAMES = { verb: 'から', other: 'です' };
+  var DEFAULT_POS = 'other';
+
+  function frameFor(pos) {
+    return FRAMES[pos] || FRAMES[DEFAULT_POS];
+  }
+
+  // The sentence to show and to say. Every word gets one: the mora after the
+  // word is what separates heiban from odaka, and what gives an accent whose
+  // drop lands on a devoiced mora somewhere measurable to fall. Verbs need
+  // their own frame because 〜です after a dictionary-form verb is not
+  // Japanese.
+  function carrierText(word) {
+    if (!word || !word.reading) return '';
+    return word.reading + frameFor(word.pos);
+  }
+
+  // The coach is only offered when the server says the TTS engine is up.
+  // Everything else it does (scoring, feedback) depends on having a
+  // reference to compare against, so engine-down means coach-off rather
+  // than a degraded half-coach.
+  function isAvailable(health) {
+    return !!(health && health.coach_available);
+  }
+
+  // Picks a default voice for a learner's declared gender, preferring a
+  // matching one. Matching matters acoustically, not cosmetically: a large
+  // F0 gap between learner and reference degrades the spectral alignment.
+  function pickVoice(voices, gender) {
+    if (!voices || !voices.length) return null;
+    var match = voices.filter(function (v) { return v.gender === gender; })[0];
+    return (match || voices[0]).styleId;
+  }
+
+  // Turns a server verdict into the short line shown under the diagrams.
+  // Kept pure and separate from the DOM so the wording is testable.
+  function summaryFor(verdict, lang) {
+    if (!verdict) return '';
+    return (lang === 'ja' ? verdict.summary_ja : verdict.summary_en) || '';
+  }
+
+  // --- network ----------------------------------------------------------
+
+  function withTimeout(promise, ms) {
+    return new Promise(function (resolve, reject) {
+      var timer = setTimeout(function () { reject(new Error('timeout')); }, ms);
+      promise.then(
+        function (value) { clearTimeout(timer); resolve(value); },
+        function (err) { clearTimeout(timer); reject(err); }
+      );
+    });
+  }
+
+  // Probes once at startup. Never throws: an absent API is the normal case
+  // on GitHub Pages, not an error worth surfacing to a learner.
+  function probe() {
+    if (!supported()) {
+      state.checked = true;
+      return Promise.resolve(false);
+    }
+    return withTimeout(fetch(BASE + '/health', { cache: 'no-store' }), HEALTH_TIMEOUT_MS)
+      .then(function (response) {
+        if (!response.ok) throw new Error('health ' + response.status);
+        return response.json();
+      })
+      .then(function (health) {
+        state.health = health;
+        state.available = isAvailable(health);
+        state.checked = true;
+        return state.available;
+      })
+      .catch(function () {
+        state.checked = true;
+        state.available = false;
+        return false;
+      });
+  }
+
+  // Polls /warm while a sleeping Space wakes up. Resolves true once the
+  // engine answers, false if it never does within the budget.
+  function waitUntilWarm(onProgress) {
+    if (!supported()) return Promise.resolve(false);
+    state.warming = true;
+    var deadline = Date.now() + WARM_MAX_WAIT_MS;
+
+    function attempt() {
+      return fetch(BASE + '/warm', { cache: 'no-store' })
+        .then(function (response) {
+          if (response.ok) return true;
+          // The server distinguishes "still loading" from "gave up". Only
+          // the first is worth waiting on -- polling a server that has
+          // already reported no engine just burns two minutes and then
+          // reaches the same conclusion.
+          return response.json().then(
+            function (payload) { return payload && payload.starting === true; },
+            function () { return true; }
+          ).then(function (stillStarting) {
+            if (!stillStarting || Date.now() > deadline) return false;
+            if (onProgress) onProgress();
+            return new Promise(function (resolve) {
+              setTimeout(function () { resolve(attempt()); }, WARM_POLL_MS);
+            });
+          });
+        })
+        .catch(function () { return false; });
+    }
+
+    return attempt().then(function (ready) {
+      state.warming = false;
+      if (ready) return probe();
+      return false;
+    });
+  }
+
+  function voices() {
+    return fetch(BASE + '/voices')
+      .then(function (response) {
+        if (!response.ok) throw new Error('voices ' + response.status);
+        return response.json();
+      })
+      .then(function (payload) { return payload.voices || []; });
+  }
+
+  // Submits a recording or an uploaded file for scoring. `audio` is any Blob
+  // or File -- the server decodes whatever the browser recorded (WebM/Opus in
+  // Chrome, Ogg in Firefox) as well as whatever a learner uploads.
+  function submitAttempt(word, audio, styleId, filename) {
+    if (!supported()) return Promise.reject(new Error('coach unavailable'));
+
+    var form = new FormData();
+    form.append('audio', audio, filename || 'attempt.webm');
+    form.append('word', word.word);
+    form.append('reading', word.reading);
+    form.append('accentNum', String(word.accentNum));
+    form.append('styleId', String(styleId == null ? 0 : styleId));
+    form.append('pos', word.pos || DEFAULT_POS);
+
+    return fetch(BASE + '/attempt', { method: 'POST', body: form })
+      .then(function (response) {
+        if (response.ok) return response.json();
+        return response.json().then(
+          function (payload) {
+            throw new Error(payload && payload.detail ? payload.detail : 'attempt ' + response.status);
+          },
+          function () { throw new Error('attempt ' + response.status); }
+        );
+      });
+  }
+
+  // Per-mora levels in the shape js/pitch-diagram.js already renders, so the
+  // server's result can reuse the existing diagram rather than introducing a
+  // second way of drawing the same thing.
+  function levelsFrom(evidence) {
+    if (!evidence || !evidence.moras) return [];
+    return evidence.moras.map(function (mora) { return mora.level; });
+  }
+
+  return {
+    supported: supported,
+    probe: probe,
+    waitUntilWarm: waitUntilWarm,
+    voices: voices,
+    submitAttempt: submitAttempt,
+    referenceUrl: referenceUrl,
+    isAvailable: isAvailable,
+    pickVoice: pickVoice,
+    summaryFor: summaryFor,
+    levelsFrom: levelsFrom,
+    carrierText: carrierText,
+    frameFor: frameFor,
+    FRAMES: FRAMES,
+    state: state,
+  };
+});

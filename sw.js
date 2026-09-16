@@ -1,4 +1,4 @@
-const CACHE_VERSION = 'onchou-v17';
+const CACHE_VERSION = 'onchou-v18';
 
 // The whole app shell plus data/words.json are precached -- unlike jed/
 // kotoba (which have large on-demand data/ trees), onchou's entire dataset
@@ -13,6 +13,7 @@ const CORE_ASSETS = [
   'icon.svg',
   'js/pitch-diagram.js',
   'js/reference-audio.js',
+  'js/coach.js',
   'js/pitch-detect.js',
   'js/mora-segment.js',
   'js/pitch-contour.js',
@@ -53,6 +54,17 @@ self.addEventListener('fetch', (event) => {
   // instead of hitting the network, defeating the browser's own
   // update-detection.
   if (url.pathname.endsWith('/sw.js')) return;
+
+  // The coach API is same-origin when the app is served from its own
+  // container (the Hugging Face Space), which would otherwise drop it
+  // straight into the stale-while-revalidate branch below. That is wrong for
+  // every endpoint under it: a cached `/api/health` would keep reporting the
+  // engine as ready long after it died, and a cached `/api/warm` would
+  // report a sleeping Space as awake. Reference audio is deliberately left
+  // to the HTTP cache (it sends its own Cache-Control) rather than being
+  // duplicated into the app-shell cache, which exists to make the app work
+  // offline -- and offline is exactly when the coach is unavailable anyway.
+  if (url.pathname === '/api' || url.pathname.startsWith('/api/')) return;
 
   // A navigation whose response is an HTTP redirect (e.g. `/tutorial` ->
   // `/tutorial/`, which every static host emits for a directory URL without

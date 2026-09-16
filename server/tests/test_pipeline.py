@@ -1,0 +1,365 @@
+"""Tests for the analysis, alignment and scoring stages.
+
+Run directly (no test framework required, matching js/__tests__):
+
+    python server/tests/test_pipeline.py
+
+The alignment tests are the ones that matter. The whole design rests on one
+claim -- that mora boundaries transfer correctly even when the learner's
+pitch accent is wrong -- and if that claim fails the system confidently
+points at the wrong syllable. So it is tested directly rather than assumed.
+"""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from server.agents import align as align_mod
+from server.agents import analyze, score as score_mod, templates
+from server.models import Reference, ReferenceMora
+from server.tests import synth
+
+WORD = [("a", "L"), ("o", "H"), ("i", "H"), ("o", "L")]
+
+
+def _features(samples: np.ndarray) -> analyze.Features:
+    return analyze.extract(samples, trim=True)
+
+
+def _reference(
+    bounds: list[tuple[float, float]],
+    levels: list[str],
+    *,
+    accent_num: int,
+    devoiced: tuple[int, ...] = (),
+    duration: float = 1.0,
+) -> Reference:
+    # The reference's own contour, matching what synth.word actually renders:
+    # H and L are four semitones apart, so relative to the median they sit at
+    # +2 and -2. Scoring compares the learner against these numbers, so a
+    # fixture that left them unset would make every mora unmeasurable.
+    moras = [
+        ReferenceMora(
+            kana=f"m{i}", consonant=None, vowel=WORD[i][0],
+            devoiced=i in devoiced, level=levels[i],
+            rel_semitones=None if i in devoiced else (2.0 if levels[i] == "H" else -2.0),
+            # No consonant in these synthetic morae, so the vowel starts
+            # immediately and the vowel window is the whole mora.
+            start_s=start, vowel_start_s=start, end_s=end,
+        )
+        for i, (start, end) in enumerate(bounds)
+    ]
+    reading = "".join(f"m{i}" for i in range(len(bounds)))
+    return Reference(
+        reading=reading,
+        carrier_text=reading,
+        accent_num=accent_num, accent_type="nakadaka", style_id=0,
+        # These synthetic fixtures have no carrier frame: every mora they
+        # define is part of the exercise, so all of them are scored.
+        scored_moras=len(bounds),
+        moras=moras, duration_s=duration,
+    )
+
+
+def _max_boundary_error(got: list[tuple[float, float]], want: list[tuple[float, float]]) -> float:
+    return max(abs(g[0] - w[0]) for g, w in zip(got, want))
+
+
+def test_decode_and_extract_shapes() -> None:
+    samples, _ = synth.word([(v, l) for v, l in WORD])
+    features = _features(samples)
+    n = features.mfcc.shape[1]
+    assert features.f0.size == n
+    assert features.rms.size == n
+    assert features.periodicity.size == n
+    assert features.frame_times.size == n
+    # 24 rows: C1..C12 plus their deltas. C0 is dropped on purpose.
+    assert features.mfcc.shape[0] == 24
+    assert features.start_s < features.end_s
+
+
+def test_speech_bounds_exclude_leading_silence() -> None:
+    samples, bounds = synth.word(WORD, silence_s=0.25)
+    features = _features(samples)
+    # Speech should be found near the first mora, not at t=0.
+    assert features.start_s > 0.15, features.start_s
+    assert abs(features.start_s - bounds[0][0]) < 0.08
+
+
+def test_alignment_recovers_boundaries_at_same_rate() -> None:
+    levels = [l for _, l in WORD]
+    ref_samples, ref_bounds = synth.word(WORD)
+    lrn_samples, lrn_bounds = synth.word(WORD)
+
+    result = align_mod.align(_features(lrn_samples), _features(ref_samples), ref_bounds)
+    assert result.method == "dtw", f"expected DTW, got {result.method} (cost {result.cost})"
+    error = _max_boundary_error(result.boundaries, lrn_bounds)
+    assert error < 0.05, f"boundary error {error:.3f}s too large"
+
+
+def test_alignment_survives_a_slower_speaker() -> None:
+    """A learner speaking 1.4x slower must still get correct boundaries."""
+    ref_samples, ref_bounds = synth.word(WORD)
+    lrn_samples, lrn_bounds = synth.word(WORD, rate=1.4)
+
+    result = align_mod.align(_features(lrn_samples), _features(ref_samples), ref_bounds)
+    error = _max_boundary_error(result.boundaries, lrn_bounds)
+    assert error < 0.07, f"boundary error {error:.3f}s at 1.4x (method {result.method})"
+
+
+def test_alignment_survives_a_faster_speaker() -> None:
+    ref_samples, ref_bounds = synth.word(WORD)
+    lrn_samples, lrn_bounds = synth.word(WORD, rate=0.7)
+
+    result = align_mod.align(_features(lrn_samples), _features(ref_samples), ref_bounds)
+    error = _max_boundary_error(result.boundaries, lrn_bounds)
+    assert error < 0.07, f"boundary error {error:.3f}s at 0.7x (method {result.method})"
+
+
+def test_alignment_survives_a_wrong_accent() -> None:
+    """The property the entire design depends on.
+
+    Same phonemes, deliberately wrong pitch pattern. If the warp followed
+    pitch, the boundaries would shift and every per-mora claim would point at
+    the wrong syllable -- precisely when the learner most needs it to be right.
+    """
+    ref_samples, ref_bounds = synth.word(WORD)
+    wrong = [(vowel, "H" if level == "L" else "L") for vowel, level in WORD]
+    lrn_samples, lrn_bounds = synth.word(wrong)
+
+    result = align_mod.align(_features(lrn_samples), _features(ref_samples), ref_bounds)
+    error = _max_boundary_error(result.boundaries, lrn_bounds)
+    assert error < 0.05, f"boundary error {error:.3f}s with inverted accent"
+
+
+def test_alignment_survives_a_different_voice_pitch() -> None:
+    """A learner an octave below the reference voice still aligns."""
+    ref_samples, ref_bounds = synth.word(WORD, base_f0=220.0)
+    lrn_samples, lrn_bounds = synth.word(WORD, base_f0=110.0)
+
+    result = align_mod.align(_features(lrn_samples), _features(ref_samples), ref_bounds)
+    error = _max_boundary_error(result.boundaries, lrn_bounds)
+    assert error < 0.07, f"boundary error {error:.3f}s across an octave"
+
+
+def test_nucleus_detection_for_each_accent_type() -> None:
+    """Synthesized correct speech must be classified as the pattern it encodes.
+
+    Nakadaka is the case the existing equal-slot algorithm was predicted to
+    fail, so it is the one that justifies the change.
+    """
+    vowels = ["a", "o", "i", "o"]
+    for accent_num in (0, 1, 2, 3):
+        levels = synth.levels_for(accent_num, len(vowels))
+        moras = list(zip(vowels, levels))
+        samples, bounds = synth.word(moras)
+        features = _features(samples)
+        reference = _reference(bounds, levels, accent_num=accent_num)
+
+        result = align_mod.align(features, features, bounds)
+        evidence = score_mod.score(
+            word="test", reference=reference, learner=features, alignment=result,
+        )
+        assert evidence.detected_nucleus == accent_num, (
+            f"accent {accent_num}: detected {evidence.detected_nucleus} "
+            f"from levels {[m.level for m in evidence.moras]}"
+        )
+
+
+def test_devoiced_mora_does_not_drag_the_nucleus_late() -> None:
+    """Regression: a devoiced mora must not be trusted for accent placement.
+
+    Found only against a real engine. VOICEVOX's あのひと at accent 2 has a
+    devoiced ひ, and the F0 fall that belongs after の physically continues
+    across it -- so the devoiced mora's window reports a confident high pitch
+    that is really the tail of the previous mora. Read naively, the nucleus
+    lands on mora 3 instead of mora 2, and the learner is corrected toward
+    the wrong syllable.
+
+    Reproduced here without an engine: mora 2 is marked devoiced in the
+    reference while the audio still carries a high pitch there.
+    """
+    vowels = ["a", "o", "i", "o"]
+    # Audio where the pitch stays high through mora 2 and only falls at
+    # mora 3 -- exactly the contaminated contour the engine produces.
+    contaminated = [("a", "L"), ("o", "H"), ("i", "H"), ("o", "L")]
+    samples, bounds = synth.word(contaminated)
+    features = _features(samples)
+
+    target_levels = ["L", "H", "L", "L"]  # accent 2
+    reference = _reference(bounds, target_levels, accent_num=2, devoiced=(2,))
+
+    result = align_mod.align(features, features, bounds)
+    evidence = score_mod.score(
+        word="test", reference=reference, learner=features, alignment=result,
+    )
+
+    assert evidence.detected_nucleus == 2, (
+        f"nucleus {evidence.detected_nucleus}: the fall across a devoiced mora "
+        "must be attributed to the last mora that could carry pitch"
+    )
+    # The mora is still reported, just not trusted for the accent decision.
+    assert len(evidence.moras) == 4
+
+
+def test_accent_measurability_distinguishes_two_devoicing_cases() -> None:
+    """A devoiced mora after the nucleus is only fatal when nothing follows.
+
+    Two cases that look alike and must not be treated alike:
+
+    - あのひと (accent 2) has a devoiced ひ immediately after the nucleus, but
+      と follows and is voiced, so the fall is still observable as の→と. This
+      must stay measurable, or correct speech gets a "cannot tell".
+    - です (accent 1) has the fall land on a devoiced す with nothing after it.
+      The information is simply absent from the signal, and claiming the
+      learner never dropped their pitch would be correcting them for
+      pronouncing it properly.
+    """
+    vowels = ["a", "o", "i", "o"]
+    levels = ["L", "H", "L", "L"]
+
+    # Gap in the middle, voiced mora afterwards -> measurable.
+    samples, bounds = synth.word(list(zip(vowels, levels)))
+    features = _features(samples)
+    reference = _reference(bounds, levels, accent_num=2, devoiced=(2,))
+    result = align_mod.align(features, features, bounds)
+    evidence = score_mod.score(
+        word="test", reference=reference, learner=features, alignment=result,
+    )
+    assert evidence.accent_measurable is True
+    assert evidence.detected_nucleus == 2
+
+    # Devoiced final mora carrying the drop, nothing after it -> not measurable.
+    two = [("a", "H"), ("o", "L")]
+    samples2, bounds2 = synth.word(two, devoiced_indices=(1,))
+    features2 = _features(samples2)
+    reference2 = _reference(bounds2, ["H", "L"], accent_num=1, devoiced=(1,))
+    result2 = align_mod.align(features2, features2, bounds2)
+    evidence2 = score_mod.score(
+        word="test", reference=reference2, learner=features2, alignment=result2,
+    )
+    assert evidence2.accent_measurable is False, (
+        f"rel={[m.rel_semitones for m in evidence2.moras]}"
+    )
+
+    verdict = templates.render(evidence2)
+    assert verdict.primary_error == "not_measurable", verdict.primary_error
+    # It must not accuse the learner of failing to drop their pitch.
+    assert "never dropped" not in verdict.summary_en
+
+
+def test_devoicing_detected_only_when_present() -> None:
+    vowels = ["a", "o", "i", "o"]
+    levels = synth.levels_for(2, 4)
+    moras = list(zip(vowels, levels))
+
+    # Mora 2 whispered: no F0, noise-like spectrum.
+    devoiced_samples, bounds = synth.word(moras, devoiced_indices=(2,))
+    voiced_samples, _ = synth.word(moras)
+
+    reference = _reference(bounds, levels, accent_num=2, devoiced=(2,))
+
+    for samples, expected in ((devoiced_samples, True), (voiced_samples, False)):
+        features = _features(samples)
+        result = align_mod.align(features, features, bounds)
+        evidence = score_mod.score(
+            word="test", reference=reference, learner=features, alignment=result,
+        )
+        assert evidence.moras[2].devoiced is expected, (
+            f"mora 2 devoiced={evidence.moras[2].devoiced}, expected {expected} "
+            f"(voiced_ratio {evidence.moras[2].voiced_ratio})"
+        )
+        # Morae the reference does not devoice are not judged on devoicing.
+        assert evidence.moras[0].devoiced is None
+
+
+def test_low_confidence_alignment_suppresses_per_mora_claims() -> None:
+    """A rejected alignment must not produce confident per-mora corrections."""
+    vowels = ["a", "o", "i", "o"]
+    levels = synth.levels_for(2, 4)
+    samples, bounds = synth.word(list(zip(vowels, levels)))
+    features = _features(samples)
+    reference = _reference(bounds, levels, accent_num=2)
+
+    rejected = align_mod.AlignmentResult(
+        align_mod._linear_boundaries(features, features, bounds),
+        method="linear", cost=float("inf"), confident=False,
+    )
+    evidence = score_mod.score(
+        word="test", reference=reference, learner=features, alignment=rejected,
+    )
+    assert evidence.alignment.confidence == "low"
+    assert evidence.detected_accent_type == "unknown"
+
+    verdict = templates.render(evidence)
+    assert verdict.mora_notes == [], "no per-mora notes may survive a low-confidence align"
+
+
+def test_templates_cover_every_outcome() -> None:
+    """The deterministic renderer must produce usable text for each error class."""
+    vowels = ["a", "o", "i", "o"]
+    target_levels = synth.levels_for(2, 4)
+    reference_bounds = synth.word(list(zip(vowels, target_levels)))[1]
+    reference = _reference(reference_bounds, target_levels, accent_num=2)
+
+    for spoken_accent in (0, 1, 2, 3):
+        levels = synth.levels_for(spoken_accent, 4)
+        samples, bounds = synth.word(list(zip(vowels, levels)))
+        features = _features(samples)
+        result = align_mod.align(features, features, reference_bounds)
+        evidence = score_mod.score(
+            word="test", reference=reference, learner=features, alignment=result,
+        )
+        verdict = templates.render(evidence)
+
+        assert verdict.summary_ja and verdict.summary_en
+        assert verdict.source == "template"
+        if spoken_accent == 2:
+            assert verdict.verdict == "correct", verdict.summary_en
+            assert verdict.primary_error == "none"
+        else:
+            assert verdict.verdict in ("close", "wrong")
+            assert verdict.primary_error != "none"
+
+
+def test_silence_is_reported_as_unclear_not_wrong() -> None:
+    """An empty recording must not be graded as a pronunciation error."""
+    vowels = ["a", "o", "i", "o"]
+    levels = synth.levels_for(2, 4)
+    bounds = synth.word(list(zip(vowels, levels)))[1]
+    reference = _reference(bounds, levels, accent_num=2)
+
+    quiet = (np.random.default_rng(1).normal(0, 1e-4, int(0.8 * synth.SR))).astype(np.float32)
+    features = _features(quiet)
+    result = align_mod.align(features, features, bounds)
+    evidence = score_mod.score(
+        word="test", reference=reference, learner=features, alignment=result,
+    )
+    verdict = templates.render(evidence)
+    assert verdict.primary_error == "unclear_recording", verdict.summary_en
+
+
+def _main() -> int:
+    tests = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
+    failed = 0
+    for test in tests:
+        try:
+            test()
+            print(f"ok   {test.__name__}")
+        except AssertionError as exc:
+            failed += 1
+            print(f"FAIL {test.__name__}: {exc}")
+        except Exception as exc:  # noqa: BLE001
+            failed += 1
+            print(f"ERR  {test.__name__}: {type(exc).__name__}: {exc}")
+    print(f"\n{len(tests) - failed}/{len(tests)} passed")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(_main())

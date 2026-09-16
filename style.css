@@ -908,3 +908,65 @@ main.tutorial {
 }
 
 .tutorial-source a { color: var(--accent); }
+
+/* ---- Coach (server-side feedback) ----
+   Only ever visible when the app is served from its own container and the
+   TTS engine answered; on the static deployment these rules match nothing. */
+
+.coach-row {
+  margin: 0.8rem 0 0.2rem;
+  padding: 0.7rem 0.9rem;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent-learner);
+  border-radius: var(--radius);
+  background: var(--card-bg);
+  text-align: left;
+}
+
+.coach-summary {
+  margin: 0;
+  font-size: 0.95rem;
+  line-height: 1.5;
+}
+
+.coach-notes {
+  margin: 0.5rem 0 0;
+  padding-left: 1.1rem;
+  font-size: 0.88rem;
+  line-height: 1.5;
+}
+
+.coach-notes li { margin: 0.25rem 0; }
+
+/* The English restatement is supporting detail next to the Japanese, so it
+   is de-emphasised rather than given equal weight. */
+.coach-notes .coach-note-en {
+  list-style: none;
+  margin-left: -1.1rem;
+  margin-top: 0.5rem;
+  color: #8a8378;
+}
+
+/* The real <input type="file"> is hidden and its label is the button, which
+   is the only way to style a file picker consistently across browsers. */
+.upload-btn {
+  display: inline-block;
+  cursor: pointer;
+}
+
+/* The "say it with が" prompt, for heiban/odaka words under the coach.
+   Styled as an instruction rather than an error: it is what to do, not
+   something that went wrong. */
+.coach-particle-hint {
+  margin: 0.4rem 0 0;
+  font-size: 0.85rem;
+  line-height: 1.4;
+  color: var(--accent-dark);
+}
+
+/* What the recogniser heard, shown only when it differs from the target. */
+.coach-notes .coach-note-heard {
+  list-style: none;
+  margin-left: -1.1rem;
+  color: var(--incorrect);
+}

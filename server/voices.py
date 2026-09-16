@@ -1,0 +1,70 @@
+"""Voice listing: flatten VOICEVOX's speaker/style tree and label gender.
+
+Nemo's voices are deliberately character-free -- they are literally named
+女性1-6 and 男性1-3 -- which is convenient twice over. It keeps the UI from
+having to present anime characters to someone practising vocabulary, and it
+makes the gender label trivially derivable rather than a lookup table that
+would rot whenever the voice library changes.
+
+Gender matters here for a technical reason, not a cosmetic one: the
+alignment stage compares the learner's spectrum against the reference's, and
+a large F0 gap between them leaks into the low MFCCs and degrades the warp.
+Letting a learner pick a reference voice near their own range is the cheapest
+available fix.
+"""
+
+from __future__ import annotations
+
+from typing import Any, Literal
+
+Gender = Literal["female", "male", "unknown"]
+
+
+def _gender_of(name: str) -> Gender:
+    """Derive gender from a Nemo speaker name.
+
+    Matches on the leading character only. The engine actually names these
+    女声1-6 and 男声1-3, with 声 ("voice") -- not 女性/男性 with 性
+    ("gender"), which is what the surrounding documentation says and what an
+    earlier version of this matched on, silently labelling every voice
+    "unknown" and disabling the picker. Keying on 女 / 男 alone is correct
+    for both spellings.
+    """
+    if not name:
+        return "unknown"
+    if name[0] == "女":
+        return "female"
+    if name[0] == "男":
+        return "male"
+    return "unknown"
+
+
+def describe_voices(speakers: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Flatten /speakers into one entry per usable style."""
+    voices: list[dict[str, Any]] = []
+    for speaker in speakers or []:
+        name = str(speaker.get("name", ""))
+        gender = _gender_of(name)
+        for style in speaker.get("styles", []) or []:
+            # Nemo ships singing styles alongside speaking ones in some
+            # versions; only the talk styles make sense as a pronunciation
+            # reference.
+            style_type = style.get("type", "talk")
+            if style_type not in (None, "talk"):
+                continue
+            voices.append({
+                "styleId": style.get("id"),
+                "name": name,
+                "style": style.get("name"),
+                "gender": gender,
+            })
+    voices.sort(key=lambda v: (v["gender"] != "female", str(v["name"]), v["styleId"] or 0))
+    return voices
+
+
+def default_style_id(voices: list[dict[str, Any]], gender: Gender) -> int | None:
+    """First style matching a requested gender, else the first available."""
+    for voice in voices:
+        if voice["gender"] == gender:
+            return voice["styleId"]
+    return voices[0]["styleId"] if voices else None

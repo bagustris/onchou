@@ -19,7 +19,21 @@ var SettingsManager = (function () {
   // learner who never opens Settings keeps seeing every word length they
   // always have, rather than being silently restricted to 2-mora words by
   // an update.
-  var DEFAULTS = { autoPlayReference: false, showContour: false, level: 'all' };
+  // coachEnabled defaults to false: the coach sends the learner's recording
+  // off the device to be analysed, and that should be an explicit choice
+  // rather than something an update quietly turns on. The setting is only
+  // shown at all when a coach backend is actually reachable.
+  // voiceGender defaults to 'female' purely because it is the first voice
+  // VOICEVOX Nemo lists; it is not a default worth attaching meaning to, and
+  // matching it to the learner's own range is what actually matters (a large
+  // pitch gap between learner and reference degrades the alignment).
+  var DEFAULTS = {
+    autoPlayReference: false,
+    showContour: false,
+    level: 'all',
+    coachEnabled: false,
+    voiceGender: 'female',
+  };
 
   function load() {
     try {

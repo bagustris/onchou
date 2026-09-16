@@ -38,6 +38,25 @@
       </label>
     </div>
 
+    <!-- Coach settings. The whole block is revealed by js/app.js only when
+         /api/health reports the TTS engine is up, so it never appears on a
+         static deployment where none of it would do anything. -->
+    <div id="setting-coach-row" class="settings-row" hidden>
+      <span class="settings-row-label" id="setting-coach-label">発音コーチ<span>Send recordings to the server for detailed feedback</span></span>
+      <label class="switch">
+        <input type="checkbox" id="setting-coach" aria-labelledby="setting-coach-label">
+        <span class="switch-slider"></span>
+      </label>
+    </div>
+
+    <div id="setting-voice-row" class="settings-row settings-row-column" hidden>
+      <span class="settings-row-label">お手本の声<span>Reference voice (pick one near your own range)</span></span>
+      <div id="setting-voice" class="settings-segmented" role="radiogroup" aria-label="Reference voice">
+        <button type="button" role="radio" aria-checked="true" class="segmented-btn active" data-value="female">女性<span>Female</span></button>
+        <button type="button" role="radio" aria-checked="false" class="segmented-btn" data-value="male">男性<span>Male</span></button>
+      </div>
+    </div>
+
     <div class="settings-row settings-row-column">
       <span class="settings-row-label">練習レベル<span>Practice level (word length, cumulative)</span></span>
       <div id="setting-level" class="settings-segmented" role="radiogroup" aria-label="Practice level">
@@ -116,11 +135,33 @@
       <p id="detect-message" class="inline-message" hidden></p>
       <p id="mic-message" class="inline-message" hidden></p>
 
+      <!-- Coach feedback. Populated by js/coach.js only when the app is
+           served from its own container (the Hugging Face Space) and the
+           TTS engine is up; on GitHub Pages there is no API and this whole
+           block stays hidden, leaving the offline behaviour untouched. -->
+      <!-- Shown for heiban/odaka words while the coach is on: those two
+           patterns only differ on the following particle, so the reference
+           is synthesized with が and the learner has to say it too. -->
+      <p id="coach-particle-hint" class="coach-particle-hint" hidden></p>
+
+      <div id="coach-row" class="coach-row" hidden>
+        <p id="coach-status" class="inline-message" hidden></p>
+        <p id="coach-summary" class="coach-summary" hidden></p>
+        <ul id="coach-notes" class="coach-notes" hidden></ul>
+      </div>
+
       <span id="rec-indicator" class="rec-indicator" hidden><span class="rec-dot" aria-hidden="true"></span>Recording&hellip;</span>
 
       <div class="action-row">
         <button id="record-btn" class="primary-btn" type="button">Record</button>
         <span class="shortcut-hint">Press Space to record/stop</span>
+      </div>
+      <!-- Scoring an uploaded file needs the server-side aligner, so this
+           row is revealed only when the coach is available. -->
+      <div id="upload-row" class="action-row" hidden>
+        <label class="secondary-btn upload-btn" for="upload-input">Upload audio</label>
+        <input id="upload-input" type="file" accept="audio/*" hidden>
+        <span id="upload-name" class="shortcut-hint"></span>
       </div>
       <div class="action-row">
         <button id="retry-btn" class="secondary-btn" type="button" hidden>Retry</button>
@@ -135,6 +176,7 @@
 <script src="js/mora-segment.js"></script>
 <script src="js/pitch-contour.js"></script>
 <script src="js/reference-audio.js"></script>
+<script src="js/coach.js"></script>
 <script src="js/settings.js"></script>
 <script src="js/word-select.js"></script>
 <script src="js/app.js"></script>

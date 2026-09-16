@@ -1,0 +1,59 @@
+# Self-hosting. Two profiles, same image as the Space.
+#
+#   docker compose up app
+#       Everything in one container, exactly as the Space runs it.
+#
+#   docker compose --profile split up
+#       The official VOICEVOX Nemo image runs the engine as its own service
+#       and the app talks to it over VOICEVOX_URL, which also stops the app
+#       spawning its own child. Useful when you want to restart the API
+#       without paying the engine's ONNX load again, or to give the engine
+#       its own resource limits.
+
+services:
+  app:
+    build:
+      context: .
+      args:
+        # Set to 0 for a much smaller image; the server then always uses the
+        # deterministic template feedback, which needs no model at all.
+        WITH_JUDGE: "1"
+    ports:
+      - "7860:7860"
+    environment:
+      PORT: "7860"
+      # Raise both on real hardware. They are sized for a free Space's 2 vCPU.
+      MAX_CONCURRENT_JOBS: "2"
+      VV_CPU_NUM_THREADS: "2"
+      JUDGE_THREADS: "2"
+      ENABLE_ASR: "0"
+    # Reference synthesis and the judge model are the only state, and both
+    # are reconstructible, so no volumes are needed for correctness.
+    tmpfs:
+      - /tmp
+
+  # --- split profile ----------------------------------------------------
+  engine:
+    profiles: ["split"]
+    image: voicevox/voicevox_nemo_engine:cpu-latest
+    # 50121, verified against the image: its CMD passes no --port, so the
+    # engine falls back to run.py's default. The Nemo Docker README's example
+    # maps 50021 and is simply wrong for this image -- nothing listens there.
+    ports:
+      - "50121:50121"
+    environment:
+      VV_CPU_NUM_THREADS: "2"
+
+  app-split:
+    profiles: ["split"]
+    build:
+      context: .
+    ports:
+      - "7860:7860"
+    environment:
+      PORT: "7860"
+      # Setting this is what tells the app an engine already exists, so it
+      # does not start a second one inside its own container.
+      VOICEVOX_URL: "http://engine:50121"
+    depends_on:
+      - engine

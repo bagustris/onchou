@@ -36,6 +36,18 @@
     settingsPanel: document.getElementById('settings-panel'),
     settingAutoPlay: document.getElementById('setting-auto-play'),
     settingShowContour: document.getElementById('setting-show-contour'),
+    coachRow: document.getElementById('coach-row'),
+    coachParticleHint: document.getElementById('coach-particle-hint'),
+    coachStatus: document.getElementById('coach-status'),
+    coachSummary: document.getElementById('coach-summary'),
+    coachNotes: document.getElementById('coach-notes'),
+    uploadRow: document.getElementById('upload-row'),
+    uploadInput: document.getElementById('upload-input'),
+    uploadName: document.getElementById('upload-name'),
+    settingCoachRow: document.getElementById('setting-coach-row'),
+    settingCoach: document.getElementById('setting-coach'),
+    settingVoiceRow: document.getElementById('setting-voice-row'),
+    settingVoice: document.getElementById('setting-voice'),
     settingLevelButtons: Array.prototype.slice.call(
       document.querySelectorAll('#setting-level .segmented-btn')
     ),
@@ -76,6 +88,17 @@
   // learner has already hit Retry or Next (MediaRecorder flushes
   // asynchronously, so this ordering is normal, not exotic) is discarded
   // instead of being offered as playback of the attempt now on screen.
+  // Coach state. All of it stays inert when no backend answered the probe,
+  // which is the normal case for the GitHub Pages deployment.
+  var coachVoices = [];
+  var coachStyleId = 0;
+  var coachReferenceAudio = null;
+  // The word a pending analysis belongs to. Separate from `recordingWord`
+  // because that is cleared in handleTrace, and the audio Blob arrives
+  // *after* the trace -- MediaRecorder flushes asynchronously -- so by the
+  // time there is anything to submit, recordingWord is already null.
+  var coachWord = null;
+
   var attemptSeq = 0;
   var attemptAudioUrl = null;
   var attemptAudio = null;
@@ -117,6 +140,8 @@
     els.recordBtn.hidden = false;
     els.recordBtn.disabled = false;
     els.recordBtn.textContent = 'Record';
+    clearCoachFeedback();
+    els.coachRow.hidden = true;
     // Only clear a TRANSIENT play-error note here -- a PERMANENT
     // "no Japanese voice on this device" note (see disablePlayButton) must
     // survive a word change, since that condition doesn't change per word
@@ -134,12 +159,16 @@
     // queued): speechSynthesis has its own queue, so without this the old
     // word is spoken over the new one, or after it.
     ReferenceAudio.cancel();
+    // The VOICEVOX reference plays through an <audio> element, which
+    // speechSynthesis.cancel() knows nothing about.
+    cancelCoachReference();
     currentWord = word;
     els.wordText.textContent = word.word;
     els.wordReading.textContent = word.reading;
     var levels = targetLevelsFor(word);
     els.targetDiagram.innerHTML = PitchDiagram.renderSVG(levels, { variant: 'target' });
     resetAttemptUI();
+    updateParticleHint();
     if (SettingsManager.get('autoPlayReference')) playReference();
   }
 
@@ -184,12 +213,218 @@
   function playReference() {
     if (!currentWord) return;
     var reading = currentWord.reading;
+
+    // Prefer the VOICEVOX reference when a backend is available: it is a
+    // natural voice and, unlike a browser voice, it is guaranteed to be
+    // saying the accent the learner is actually being scored against. A
+    // failure here falls through to speechSynthesis rather than surfacing.
+    if (coachActive()) {
+      var word = currentWord;
+      playCoachReference(word).catch(function () {
+        if (currentWord !== word) return;
+        ReferenceAudio.readyVoices().then(function () {
+          return ReferenceAudio.speak(reading);
+        }).catch(function () { /* both routes gone; the note below covers it */ });
+      });
+      return;
+    }
+
     ReferenceAudio.readyVoices().then(function () {
       return ReferenceAudio.speak(reading);
     }).catch(function (err) {
       els.playBtnNote.hidden = false;
       els.playBtnNote.textContent = (err && err.message) || 'Could not play reference audio.';
     });
+  }
+
+  // ---- Coach (optional server-side analysis) ----
+
+  // True only when a backend answered AND the learner opted in. Both halves
+  // matter: the settings toggle is meaningless without a backend, and a
+  // reachable backend must not start receiving someone's voice because it
+  // happens to exist.
+  function coachActive() {
+    return !!(typeof Coach !== 'undefined' && Coach.state.available
+      && SettingsManager.get('coachEnabled'));
+  }
+
+  // Probes once at boot. Everything it touches stays hidden on failure, so a
+  // static deployment simply never learns the coach exists.
+  function setupCoach() {
+    if (typeof Coach === 'undefined' || !Coach.supported()) return;
+    Coach.probe().then(function (available) {
+      if (available) return true;
+      // A sleeping Space takes 30-60s to resume and the first probe will
+      // have given up long before then. Keep polling /warm in the
+      // background so the coach appears once it is genuinely up, rather
+      // than staying hidden until the learner happens to reload.
+      var health = Coach.state.health;
+      var worthWaiting = !health || (health.voicevox && health.voicevox.starting);
+      if (!worthWaiting) return false;
+      return Coach.waitUntilWarm();
+    }).then(function (available) {
+      if (!available) return;
+      els.settingCoachRow.hidden = false;
+      els.settingCoach.checked = SettingsManager.get('coachEnabled') === true;
+      applyCoachVisibility();
+      return Coach.voices().then(function (voices) {
+        coachVoices = voices;
+        els.settingVoiceRow.hidden = voices.length === 0;
+        coachStyleId = Coach.pickVoice(voices, SettingsManager.get('voiceGender'));
+      }).catch(function () { /* voices are optional; the default style works */ });
+    }).catch(function () { /* absent backend is the normal case */ });
+  }
+
+  // Reveals the parts of the UI that only work with a backend.
+  function applyCoachVisibility() {
+    var on = coachActive();
+    els.uploadRow.hidden = !on;
+    if (!on) {
+      clearCoachFeedback();
+      els.coachRow.hidden = true;
+    }
+    updateParticleHint();
+  }
+
+  // Shows the sentence to say. Every word is practised inside a carrier
+  // frame, not on its own: the mora right after the word is what separates
+  // heiban from odaka, and what gives an accent whose drop lands on a
+  // devoiced mora somewhere to land. Saying the bare word would produce
+  // fewer morae than the reference and misalign everything after.
+  function updateParticleHint() {
+    if (!els.coachParticleHint) return;
+    var show = !!(currentWord && coachActive());
+    els.coachParticleHint.hidden = !show;
+    if (!show) {
+      els.coachParticleHint.textContent = '';
+      return;
+    }
+    els.coachParticleHint.textContent =
+      '「' + Coach.carrierText(currentWord) + '」と文で言ってください'
+      + ' / say the whole sentence';
+  }
+
+  function clearCoachFeedback() {
+    els.coachStatus.hidden = true;
+    els.coachStatus.textContent = '';
+    els.coachSummary.hidden = true;
+    els.coachSummary.textContent = '';
+    els.coachNotes.hidden = true;
+    els.coachNotes.innerHTML = '';
+    els.uploadName.textContent = '';
+  }
+
+  function showCoachStatus(text) {
+    els.coachRow.hidden = false;
+    els.coachStatus.hidden = false;
+    els.coachStatus.textContent = text;
+  }
+
+  // Sends one take (recorded or uploaded) for analysis. `seq` guards against
+  // a late response being shown against a word the learner already moved on
+  // from -- the same attemptSeq guard the audio Blob path already uses.
+  function submitToCoach(blob, word, seq, filename) {
+    if (!coachActive() || !blob || !word) return;
+    showCoachStatus('Analysing your pronunciation…');
+
+    Coach.submitAttempt(word, blob, coachStyleId, filename)
+      .then(function (response) {
+        if (seq !== attemptSeq) return;
+        renderCoachResult(response);
+      })
+      .catch(function (err) {
+        if (seq !== attemptSeq) return;
+        // A sleeping Space answers nothing until it wakes, so say that
+        // rather than reporting a failure the learner cannot act on.
+        showCoachStatus(
+          'Detailed feedback is unavailable right now. Your attempt was still '
+          + 'scored on-device. (' + ((err && err.message) || 'no response') + ')'
+        );
+      });
+  }
+
+  function renderCoachResult(response) {
+    var evidence = response && response.evidence;
+    var verdict = response && response.verdict;
+    if (!evidence || !verdict) return;
+
+    els.coachRow.hidden = false;
+    els.coachStatus.hidden = true;
+
+    // The server's alignment is better informed than the client's
+    // equal-time-slot split, so its per-mora levels replace the local ones
+    // in the learner diagram -- but only when the server trusted its own
+    // alignment. A low-confidence result keeps the local diagram rather than
+    // redrawing it from numbers the server itself would not stand behind.
+    if (evidence.alignment && evidence.alignment.confidence === 'high') {
+      var levels = Coach.levelsFrom(evidence);
+      if (levels.length) {
+        els.learnerDiagramRow.hidden = false;
+        els.learnerDiagram.innerHTML =
+          PitchDiagram.renderSVG(levels, { variant: 'learner', trailing: false });
+      }
+    }
+
+    els.coachSummary.hidden = false;
+    els.coachSummary.textContent = Coach.summaryFor(verdict, 'ja');
+
+    var notes = verdict.mora_notes || [];
+    els.coachNotes.innerHTML = '';
+    if (notes.length) {
+      notes.forEach(function (note) {
+        var item = document.createElement('li');
+        var label = evidence.moras[note.index] ? evidence.moras[note.index].kana : '';
+        item.textContent = (label ? label + ' — ' : '') + note.advice;
+        els.coachNotes.appendChild(item);
+      });
+      els.coachNotes.hidden = false;
+    } else {
+      els.coachNotes.hidden = true;
+    }
+
+    // What the recogniser heard, when it ran. Shown as kana rather than
+    // phonemes because that is what a learner can read, and only when it
+    // differs from the target -- confirming a correct attempt back to them
+    // adds noise rather than information.
+    if (evidence.asr && evidence.asr.kana && !evidence.asr.matches_expected) {
+      var heard = document.createElement('li');
+      heard.className = 'coach-note-heard';
+      heard.textContent = '聞こえた音: ' + evidence.asr.kana
+        + ' / heard: ' + evidence.asr.kana;
+      els.coachNotes.appendChild(heard);
+      els.coachNotes.hidden = false;
+    }
+
+    var english = Coach.summaryFor(verdict, 'en');
+    if (english) {
+      var item = document.createElement('li');
+      item.className = 'coach-note-en';
+      item.textContent = english;
+      els.coachNotes.appendChild(item);
+      els.coachNotes.hidden = false;
+    }
+  }
+
+  // Plays the VOICEVOX reference instead of the browser voice. Falls back by
+  // rejecting, so the caller can hand off to ReferenceAudio unchanged.
+  function playCoachReference(word) {
+    var url = Coach.referenceUrl(word, coachStyleId);
+    if (!url) return Promise.reject(new Error('no reference url'));
+
+    if (!coachReferenceAudio) {
+      coachReferenceAudio = new Audio();
+      coachReferenceAudio.preload = 'auto';
+    }
+    coachReferenceAudio.src = url;
+    return coachReferenceAudio.play();
+  }
+
+  function cancelCoachReference() {
+    if (!coachReferenceAudio) return;
+    try {
+      coachReferenceAudio.pause();
+      coachReferenceAudio.currentTime = 0;
+    } catch (e) { /* ignore */ }
   }
 
   function disablePlayButton(noteText) {
@@ -273,6 +508,9 @@
     attemptAudioUrl = URL.createObjectURL(blob);
     attemptAudioEl().src = attemptAudioUrl;
     els.playbackRow.hidden = false;
+    // The same Blob the learner can play back is the one that gets scored,
+    // so what the coach analysed is exactly what they can hear.
+    submitToCoach(blob, coachWord || currentWord, seq, 'attempt.webm');
   }
 
   // Upper bound on how long a playback is allowed to be considered "still
@@ -511,7 +749,11 @@
     // playing through the speakers is picked up by the microphone and
     // analyzed as if it were the learner's own voice, which both corrupts
     // the score and (now that the take is playable) is audible in playback.
+    // The VOICEVOX reference plays through an <audio> element rather than
+    // speechSynthesis, so it needs stopping separately or the exact same
+    // corruption happens by a different route.
     ReferenceAudio.cancel();
+    cancelCoachReference();
     els.recordBtn.disabled = true;
 
     // Disable Next/Play for the WHOLE recording span, starting synchronously
@@ -522,6 +764,7 @@
     // capture for the old word.
     recordingActive = true;
     recordingWord = currentWord;
+    coachWord = currentWord;
     recordingWasHidden = document.hidden === true;
     els.nextBtn.disabled = true;
     els.playBtn.disabled = true;
@@ -570,6 +813,31 @@
 
     els.retryBtn.addEventListener('click', function () {
       resetAttemptUI();
+    });
+
+    // Uploading a file is scored by the server only. There is no local path
+    // for it: the client-side pipeline reads the live AnalyserNode as the mic
+    // runs and has nothing to offer a file that was never recorded here.
+    els.uploadInput.addEventListener('change', function () {
+      var file = els.uploadInput.files && els.uploadInput.files[0];
+      if (!file || !currentWord) return;
+
+      resetAttemptUI();
+      var seq = ++attemptSeq;
+      coachWord = currentWord;
+      els.uploadName.textContent = file.name;
+      els.retryBtn.hidden = false;
+
+      // Let the learner hear the file they submitted, exactly as they can
+      // hear their own recording.
+      attemptAudioUrl = URL.createObjectURL(file);
+      attemptAudioEl().src = attemptAudioUrl;
+      els.playbackRow.hidden = false;
+
+      submitToCoach(file, currentWord, seq, file.name);
+      // Allow the same file to be chosen twice in a row; without this the
+      // change event never fires again for an identical selection.
+      els.uploadInput.value = '';
     });
 
     // Switching tabs (or minimizing) mid-take throttles the capture timer --
@@ -669,6 +937,23 @@
     });
   }
 
+  // Queried lazily rather than cached in `els`, because the voice row is
+  // hidden until the coach probe succeeds and this keeps the two in step
+  // without a second initialisation path.
+  function voiceButtons() {
+    if (!els.settingVoice) return [];
+    return Array.prototype.slice.call(els.settingVoice.querySelectorAll('.segmented-btn'));
+  }
+
+  function syncVoiceButtons() {
+    var gender = SettingsManager.get('voiceGender');
+    voiceButtons().forEach(function (btn) {
+      var active = btn.dataset.value === gender;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-checked', active ? 'true' : 'false');
+    });
+  }
+
   function setupSettingsPanel() {
     els.btnSettings.addEventListener('click', openSettings);
     els.btnSettingsClose.addEventListener('click', closeSettings);
@@ -698,6 +983,26 @@
       } else if (els.contourGraph.innerHTML) {
         els.contourRow.hidden = false;
       }
+    });
+
+    // The coach toggle is only ever visible when a backend answered the
+    // probe (see setupCoach), so no availability check is needed here.
+    els.settingCoach.addEventListener('change', function () {
+      SettingsManager.set('coachEnabled', els.settingCoach.checked);
+      applyCoachVisibility();
+    });
+
+    syncVoiceButtons();
+    voiceButtons().forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        SettingsManager.set('voiceGender', btn.dataset.value);
+        coachStyleId = Coach.pickVoice(coachVoices, btn.dataset.value);
+        syncVoiceButtons();
+        // Changing voice invalidates nothing already scored -- the reference
+        // is regenerated on the next Play, and the accent it encodes is the
+        // same either way, since the server imposes it from words.json
+        // rather than taking whatever the voice would have guessed.
+      });
     });
 
     syncLevelButtons();
@@ -772,6 +1077,9 @@
     setupReferenceAudio();
     setupRecording();
     setupPlayback();
+    // Fire-and-forget: the app is fully usable before (and without) this
+    // resolving, so nothing below waits on it.
+    setupCoach();
 
     fetch('data/words.json')
       .then(function (res) { return res.json(); })

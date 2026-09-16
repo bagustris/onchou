@@ -21,10 +21,20 @@ the learner's mic input, extracts an F0 contour client-side (no ML model,
 no server), and compares the resulting per-mora high/low pattern against
 the word's known target pattern.
 
-The authoritative design contract is
-`docs/superpowers/specs/2026-09-04-onchou-pitch-accent-trainer-design.md` —
-read it before making structural changes; this file is a short pointer, not
-a substitute.
+The authoritative design contract is split across two specs — read both
+before making structural changes; this file is a short pointer, not a
+substitute:
+
+- `docs/superpowers/specs/2026-09-04-onchou-pitch-accent-trainer-design.md`
+  for the static app. Still authoritative for everything the browser does.
+- `docs/superpowers/specs/2026-09-16-onchou-tts-coach-design.md` for the
+  optional server-side coach. **This one deliberately retires the older
+  spec's "staying serverless is a hard requirement" constraint**, which now
+  scopes to the static tier only.
+
+The static app must keep working with no server at all: the same tree is
+deployed both to GitHub Pages, where no API exists, and inside the Space's
+container, where one does.
 
 ## Running locally
 
@@ -45,6 +55,43 @@ under `js/__tests__/`, matching jed's style (no framework):
 ```bash
 for f in js/__tests__/*-test.js; do node "$f"; done
 ```
+
+### The coach (optional server)
+
+`server/` is a FastAPI app that serves the static site *and* an API from one
+origin, plus a VOICEVOX Nemo engine as a child process. It is deployed as a
+Docker Hugging Face Space (`tools/deploy-space.sh`) or self-hosted
+(`docker-compose.yml`). None of it is involved in the GitHub Pages build.
+
+Its Python tests need no framework and run standalone:
+
+```bash
+python server/tests/test_accent.py     # notation, mappings, browser cross-check
+python server/tests/test_pipeline.py   # DSP: alignment, scoring, feedback
+python server/tests/test_reference.py  # accent override + orchestrator, stub engine
+
+# Against a real engine. Skips cleanly when none is running -- but run it
+# before trusting any scoring change: every scoring bug so far was caught
+# here and by nothing else, because synthetic speech cannot expose a wrong
+# assumption about real speech.
+docker run -d -p 127.0.0.1:50121:50121 voicevox/voicevox_nemo_engine:cpu-latest
+VOICEVOX_URL=http://127.0.0.1:50121 python server/tests/test_live_engine.py
+```
+
+`praat-parselmouth` is not optional in practice. `librosa.pyin` is wired as a
+fallback, but without Praat a synthesized atamadaka word loses voicing on its
+falling mora and the accent becomes undetectable — the failure is quiet and
+looks like a scoring bug.
+
+`test_accent.py` cross-checks the Python mora-split and H/L rules against
+`js/pitch-diagram.js` over all of `data/words.json` — the server and the
+browser must agree on what "mora 3" means, or per-mora feedback points at a
+different syllable than the diagram highlights. If you change either
+implementation, that test is the one that catches the drift.
+
+`sw.js` must never cache `/api/*`: its fetch handler is
+stale-while-revalidate for every same-origin GET, and the API is same-origin
+inside the container. A cached `/api/health` reports a dead engine as alive.
 
 **Service worker caching**: `sw.js`'s `CORE_ASSETS` list is the app shell.
 If you add or rename a file under `js/` or `data/`, update that list too,
