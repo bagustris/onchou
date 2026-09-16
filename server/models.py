@@ -211,6 +211,10 @@ class Verdict(BaseModel):
         # above any pitch finding: correcting someone's accent on a word they
         # did not say is not useful.
         "mispronunciation",
+        # The alignment was rejected, so the per-mora numbers describe morae
+        # that may not be where they were measured. No claim about the
+        # pronunciation is supportable, including a positive one.
+        "alignment_uncertain",
     ]
     mora_notes: list[MoraNote] = Field(default_factory=list)
     summary_ja: str

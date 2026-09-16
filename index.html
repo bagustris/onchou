@@ -139,10 +139,13 @@
            served from its own container (the Hugging Face Space) and the
            TTS engine is up; on GitHub Pages there is no API and this whole
            block stays hidden, leaving the offline behaviour untouched. -->
-      <!-- Shown for heiban/odaka words while the coach is on: those two
-           patterns only differ on the following particle, so the reference
-           is synthesized with が and the learner has to say it too. -->
-      <p id="coach-particle-hint" class="coach-particle-hint" hidden></p>
+      <!-- The sentence to say, shown whenever the coach is on. Every word is
+           practised inside a carrier frame chosen by its part of speech
+           (です for nouns and adjectives, から for dictionary-form verbs),
+           because 〜です after a verb is not Japanese. Only the word plus the
+           following mora is scored; that mora is what separates heiban from
+           odaka. Keep this in step with Coach.carrierText(). -->
+      <p id="coach-sentence-hint" class="coach-sentence-hint" hidden></p>
 
       <div id="coach-row" class="coach-row" hidden>
         <p id="coach-status" class="inline-message" hidden></p>

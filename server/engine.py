@@ -198,20 +198,41 @@ class VoicevoxEngine:
             raise EngineUnavailable("engine client not initialised")
         return self._client
 
+    def _mark_down(self, exc: Exception) -> None:
+        """Drop readiness after a failed call.
+
+        `ready` can only see a *spawned* child exiting. With VOICEVOX_URL set
+        there is no child at all, so an external engine that dies would leave
+        `_ready` true forever: /api/health would keep advertising the coach
+        and `ensure_ready` would keep returning without probing anything. A
+        failed request is the only evidence available in that configuration,
+        so it is treated as evidence.
+        """
+        log.warning("VOICEVOX request failed (%s); marking engine not ready", exc)
+        self._ready = False
+
     async def speakers(self) -> list[dict[str, Any]]:
         """Cached /speakers payload (it never changes while the engine runs)."""
         if self._speakers is None:
-            response = await self._require().get("/speakers")
-            response.raise_for_status()
-            self._speakers = response.json()
+            self._speakers = await self._json("GET", "/speakers")
         return self._speakers
 
-    async def audio_query(self, text: str, style_id: int) -> dict[str, Any]:
-        response = await self._require().post(
-            "/audio_query", params={"text": text, "speaker": style_id}
-        )
-        response.raise_for_status()
+    async def _json(self, method: str, path: str, **kwargs: Any) -> Any:
+        """One request, with failures recorded against engine readiness."""
+        try:
+            response = await self._require().request(method, path, **kwargs)
+            response.raise_for_status()
+        except EngineUnavailable:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            self._mark_down(exc)
+            raise
         return response.json()
+
+    async def audio_query(self, text: str, style_id: int) -> dict[str, Any]:
+        return await self._json(
+            "POST", "/audio_query", params={"text": text, "speaker": style_id}
+        )
 
     async def mora_data(self, accent_phrases: list[dict[str, Any]], style_id: int) -> list[dict[str, Any]]:
         """Recompute per-mora pitch and length after editing accent.
@@ -221,15 +242,19 @@ class VoicevoxEngine:
         guess, so changing `accent` without this leaves the contour
         describing the old pattern.
         """
-        response = await self._require().post(
-            "/mora_data", params={"speaker": style_id}, json=accent_phrases
+        return await self._json(
+            "POST", "/mora_data", params={"speaker": style_id}, json=accent_phrases
         )
-        response.raise_for_status()
-        return response.json()
 
     async def synthesis(self, query: dict[str, Any], style_id: int) -> bytes:
-        response = await self._require().post(
-            "/synthesis", params={"speaker": style_id}, json=query
-        )
-        response.raise_for_status()
+        try:
+            response = await self._require().post(
+                "/synthesis", params={"speaker": style_id}, json=query
+            )
+            response.raise_for_status()
+        except EngineUnavailable:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            self._mark_down(exc)
+            raise
         return response.content

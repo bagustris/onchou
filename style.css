@@ -954,10 +954,10 @@ main.tutorial {
   cursor: pointer;
 }
 
-/* The "say it with が" prompt, for heiban/odaka words under the coach.
+/* The sentence the learner is asked to say, shown under the coach.
    Styled as an instruction rather than an error: it is what to do, not
    something that went wrong. */
-.coach-particle-hint {
+.coach-sentence-hint {
   margin: 0.4rem 0 0;
   font-size: 0.85rem;
   line-height: 1.4;

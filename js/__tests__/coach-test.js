@@ -26,30 +26,34 @@ function test(name, fn) {
 }
 
 test('referenceUrl encodes a kana reading safely', () => {
-  const url = Coach.referenceUrl({ reading: 'あのひと', accentNum: 2 }, 3);
+  const url = Coach.referenceUrl({ reading: 'あのひと', accentNum: 2 }, 10005);
   assert.ok(url.startsWith('/api/reference?'), url);
   const query = new URLSearchParams(url.split('?')[1]);
   assert.strictEqual(query.get('reading'), 'あのひと');
   assert.strictEqual(query.get('accentNum'), '2');
-  assert.strictEqual(query.get('styleId'), '3');
+  assert.strictEqual(query.get('styleId'), '10005');
   // Raw kana must not survive unencoded into the query string.
   assert.ok(!url.includes('あ'), 'reading should be percent-encoded');
 });
 
-test('referenceUrl defaults the voice and rejects an empty word', () => {
-  const url = Coach.referenceUrl({ reading: 'ねこ', accentNum: 0 });
-  assert.ok(new URLSearchParams(url.split('?')[1]).get('styleId') === '0');
-  assert.strictEqual(Coach.referenceUrl(null), null);
-  assert.strictEqual(Coach.referenceUrl({}), null);
+test('referenceUrl refuses to build a request without a real voice', () => {
+  // Nemo's talk styles start at 10000, so 0 and undefined are both "no voice
+  // chosen yet". Building a URL anyway sent an invalid speaker and the
+  // request failed at synthesis instead of simply waiting.
+  assert.strictEqual(Coach.referenceUrl({ reading: 'ねこ', accentNum: 0 }), null);
+  assert.strictEqual(Coach.referenceUrl({ reading: 'ねこ', accentNum: 0 }, 0), null);
+  assert.strictEqual(Coach.referenceUrl(null, 10005), null);
+  assert.strictEqual(Coach.referenceUrl({}, 10005), null);
 });
 
 test('accentNum 0 survives as a value rather than being dropped', () => {
   // A falsy-but-meaningful field: heiban is 0, and a truthiness check here
   // would silently turn every heiban word into a missing parameter.
   const query = new URLSearchParams(
-    Coach.referenceUrl({ reading: 'ねこ', accentNum: 0 }, 0).split('?')[1]
+    Coach.referenceUrl({ reading: 'ねこ', accentNum: 0 }, 10005).split('?')[1]
   );
   assert.strictEqual(query.get('accentNum'), '0');
+  assert.strictEqual(query.get('styleId'), '10005');
 });
 
 test('isAvailable requires the engine, not merely a reachable server', () => {

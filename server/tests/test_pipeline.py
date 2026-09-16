@@ -253,6 +253,59 @@ def test_accent_measurability_distinguishes_two_devoicing_cases() -> None:
     assert "never dropped" not in verdict.summary_en
 
 
+def test_rejected_alignment_makes_no_claim_at_all() -> None:
+    """Regression: a low-confidence alignment must suppress the whole verdict.
+
+    Gating only the per-mora notes was not enough. `verdict`, `primary_error`
+    and both summaries were still derived from the same untrusted numbers, and
+    the summary named a specific mora -- so a rejected alignment could still
+    report "correct", or point at a syllable the boundaries may never have
+    covered.
+    """
+    vowels = ["a", "o", "i", "o"]
+    levels = synth.levels_for(2, 4)
+    samples, bounds = synth.word(list(zip(vowels, levels)))
+    features = _features(samples)
+    reference = _reference(bounds, levels, accent_num=2)
+
+    rejected = align_mod.AlignmentResult(
+        align_mod._linear_boundaries(features, features, bounds),
+        method="linear", cost=float("inf"), confident=False,
+    )
+    evidence = score_mod.score(
+        word="test", reference=reference, learner=features, alignment=rejected,
+    )
+    verdict = templates.render(evidence)
+
+    assert verdict.primary_error == "alignment_uncertain", verdict.primary_error
+    assert verdict.mora_notes == []
+    # No mora may be named in either summary.
+    for summary in (verdict.summary_ja, verdict.summary_en):
+        for mora in evidence.moras:
+            assert mora.kana not in summary, (mora.kana, summary)
+    # And it must not claim success either, which would be equally unfounded.
+    assert verdict.verdict != "correct"
+
+
+def test_audio_longer_than_the_limit_is_rejected_at_decode() -> None:
+    """The byte cap does not bound decoded length; this does.
+
+    A heavily compressed upload stays under the size limit and still expands
+    into an arbitrarily long waveform, which F0 extraction, DTW and ASR all
+    pay for.
+    """
+    long_audio = np.zeros(int(analyze.SAMPLE_RATE * 20), dtype=np.float32)
+    try:
+        analyze.check_duration(long_audio, max_seconds=15.0)
+    except analyze.AudioDecodeError as exc:
+        assert "20s" in str(exc) and "15s" in str(exc), str(exc)
+    else:
+        raise AssertionError("20s of audio passed a 15s limit")
+
+    # Something inside the limit passes untouched.
+    analyze.check_duration(np.zeros(int(analyze.SAMPLE_RATE * 3), dtype=np.float32), 15.0)
+
+
 def test_devoicing_detected_only_when_present() -> None:
     vowels = ["a", "o", "i", "o"]
     levels = synth.levels_for(2, 4)

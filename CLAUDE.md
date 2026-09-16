@@ -69,6 +69,7 @@ Its Python tests need no framework and run standalone:
 python server/tests/test_accent.py     # notation, mappings, browser cross-check
 python server/tests/test_pipeline.py   # DSP: alignment, scoring, feedback
 python server/tests/test_reference.py  # accent override + orchestrator, stub engine
+python server/tests/test_api.py        # endpoint validation and limits, no engine
 
 # Against a real engine. Skips cleanly when none is running -- but run it
 # before trusting any scoring change: every scoring bug so far was caught

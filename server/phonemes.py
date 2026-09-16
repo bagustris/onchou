@@ -114,9 +114,3 @@ def unknown_tokens(tokens: Iterable[str]) -> list[str]:
     comparison needs a real mapping layer rather than a fallback table.
     """
     return [t for t in tokens if t not in PHONE3_VOCAB]
-
-
-# Vowel families for devoicing scoring. The ASR repo's
-# `compute_vowel_confusion` is tokenizer-agnostic and takes exactly this
-# shape, so it can be handed straight through.
-VOWEL_GROUPS = {"i": ("i", "I"), "u": ("u", "U")}

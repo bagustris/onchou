@@ -15,12 +15,14 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, File, Form, HTTPException, Response, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
+from .accent import FRAMES, mora_count
 from .agents.analyze import AudioDecodeError
 from .agents.asr import AsrAgent
 from .agents.judge import Judge
@@ -30,7 +32,7 @@ from .config import load_config
 from .engine import EngineUnavailable, VoicevoxEngine
 from .models import AttemptResponse
 from .orchestrator import Orchestrator
-from .voices import describe_voices
+from .voices import default_style_id, describe_voices
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger(__name__)
@@ -106,6 +108,70 @@ async def warm() -> Response:
     )
 
 
+# Kana, the prolonged-sound mark, and the mora-splitting small kana. A reading
+# is the only free-text field these endpoints take, and it is fed straight to
+# a synthesizer whose output is then written to a disk cache -- on a public
+# Space that is not something to leave open to arbitrary input.
+_KANA = re.compile(r"^[぀-ゟ゠-ヿー]+$")
+_MAX_READING_MORAS = 24
+
+
+def _validated_reading(reading: str) -> str:
+    if not reading or not _KANA.match(reading):
+        raise HTTPException(
+            status_code=422, detail="reading must be kana"
+        )
+    if mora_count(reading) > _MAX_READING_MORAS:
+        raise HTTPException(
+            status_code=422, detail=f"reading exceeds {_MAX_READING_MORAS} morae"
+        )
+    return reading
+
+
+def _validated_accent(accent_num: int, reading: str) -> int:
+    # Kanjium uses 0 for heiban and 1..N for a drop after mora N. Anything
+    # past the word's own length describes a fall that cannot happen.
+    if not 0 <= accent_num <= mora_count(reading):
+        raise HTTPException(
+            status_code=422,
+            detail=f"accentNum must be between 0 and {mora_count(reading)}",
+        )
+    return accent_num
+
+
+def _validated_pos(pos: str) -> str:
+    if pos not in FRAMES:
+        raise HTTPException(
+            status_code=422, detail=f"pos must be one of {sorted(FRAMES)}"
+        )
+    return pos
+
+
+async def _resolve_style(style_id: int | None) -> int:
+    """Turn an omitted or unknown style into a real Nemo talk style.
+
+    Nemo's talk styles start at 10000, so the old `styleId = 0` default was
+    never a valid speaker -- any caller that omitted the parameter got a
+    synthesis failure instead of a sensible voice.
+    """
+    engine: VoicevoxEngine = app.state.engine
+    try:
+        available = describe_voices(await engine.speakers())
+    except Exception:  # noqa: BLE001 - engine errors surface at synthesis
+        available = []
+
+    known = {v["styleId"] for v in available}
+    if style_id and style_id in known:
+        return style_id
+    if style_id and known:
+        raise HTTPException(status_code=422, detail=f"unknown styleId {style_id}")
+
+    resolved = default_style_id(available, "female")
+    if resolved is None:
+        raise HTTPException(status_code=503, detail="no voices available")
+    return resolved
+
+
 @app.get("/api/voices")
 async def voices() -> dict:
     engine: VoicevoxEngine = app.state.engine
@@ -118,13 +184,20 @@ async def voices() -> dict:
 
 
 @app.get("/api/reference")
-async def reference(reading: str, accentNum: int, styleId: int = 0, pos: str = "other") -> Response:
+async def reference(
+    reading: str, accentNum: int, styleId: int | None = None, pos: str = "other"
+) -> Response:
     """Reference audio for one word. Returns WAV with the ground truth in headers.
 
     Audio comes back as a body rather than base64 in JSON so the browser can
     hand the URL straight to an <audio> element and let the HTTP cache do its
     job. The per-mora detail travels alongside it as a JSON header.
     """
+    reading = _validated_reading(reading)
+    accentNum = _validated_accent(accentNum, reading)
+    pos = _validated_pos(pos)
+    styleId = await _resolve_style(styleId)
+
     orchestrator: Orchestrator = app.state.orchestrator
     try:
         result = await orchestrator.reference_for(reading, accentNum, styleId, pos)
@@ -147,14 +220,26 @@ async def reference(reading: str, accentNum: int, styleId: int = 0, pos: str = "
             "X-Onchou-Reference": json.dumps(
                 result.reference.model_dump(mode="json"), ensure_ascii=True
             ),
+            # Cached hard, but only safe because the client puts the engine
+            # version in the URL (see js/coach.js referenceUrl). Without that
+            # a learner could keep hearing a reference synthesized by the old
+            # engine while /api/attempt scored them against a new one.
             "Cache-Control": "public, max-age=86400",
+            "X-Onchou-Engine": app.state.engine.version or "unknown",
         },
     )
 
 
 @app.get("/api/reference/detail")
-async def reference_detail(reading: str, accentNum: int, styleId: int = 0, pos: str = "other") -> dict:
+async def reference_detail(
+    reading: str, accentNum: int, styleId: int | None = None, pos: str = "other"
+) -> dict:
     """The same ground truth as JSON, for clients that want it without the audio."""
+    reading = _validated_reading(reading)
+    accentNum = _validated_accent(accentNum, reading)
+    pos = _validated_pos(pos)
+    styleId = await _resolve_style(styleId)
+
     orchestrator: Orchestrator = app.state.orchestrator
     try:
         result = await orchestrator.reference_for(reading, accentNum, styleId, pos)
@@ -171,11 +256,14 @@ async def attempt(
     word: str = Form(...),
     reading: str = Form(...),
     accentNum: int = Form(...),
-    styleId: int = Form(0),
+    styleId: int | None = Form(None),
     pos: str = Form("other"),
 ) -> AttemptResponse:
     """Score one recorded or uploaded attempt."""
-    data = await audio.read()
+    # Read one byte past the limit rather than the whole upload: `read()` with
+    # no argument pulls the entire file in before the size check, so an
+    # oversized request is fully materialised only to be rejected.
+    data = await audio.read(config.max_upload_bytes + 1)
     if not data:
         raise HTTPException(status_code=422, detail="empty upload")
     if len(data) > config.max_upload_bytes:
@@ -183,6 +271,11 @@ async def attempt(
             status_code=413,
             detail=f"audio exceeds {config.max_upload_bytes // (1024 * 1024)} MB",
         )
+
+    reading = _validated_reading(reading)
+    accentNum = _validated_accent(accentNum, reading)
+    pos = _validated_pos(pos)
+    styleId = await _resolve_style(styleId)
 
     orchestrator: Orchestrator = app.state.orchestrator
     try:

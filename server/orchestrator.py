@@ -41,6 +41,11 @@ class Orchestrator:
         # and the evidence simply carries no `asr` block.
         self._asr = asr if asr is not None else AsrAgent(config)
         self._semaphore = asyncio.Semaphore(config.max_concurrent_jobs)
+        # The judge is deliberately outside the job semaphore, so it needs its
+        # own bound. One at a time: llama_cpp holds a single model instance
+        # that is not safe to generate on concurrently, and one CPU-bound
+        # generation already saturates a 2 vCPU box.
+        self._judge_semaphore = asyncio.Semaphore(1)
 
     async def reference_for(
         self, reading: str, accent_num: int, style_id: int, pos: str | None = None
@@ -65,7 +70,9 @@ class Orchestrator:
             reference_task = asyncio.create_task(
                 self._reference.build(reading, accent_num, style_id, pos)
             )
-            learner_task = asyncio.create_task(asyncio.to_thread(_analyse_learner, audio))
+            learner_task = asyncio.create_task(
+                asyncio.to_thread(_analyse_learner, audio, self._config.max_audio_seconds)
+            )
 
             try:
                 reference_result = await reference_task
@@ -111,11 +118,16 @@ class Orchestrator:
 
     async def _judge_verdict(self, evidence: Evidence) -> Verdict:
         base = templates.render(evidence)
-        return await self._judge.run(evidence, base)
+        async with self._judge_semaphore:
+            return await self._judge.run(evidence, base)
 
 
-def _analyse_learner(audio: bytes) -> analyze.Features:
+def _analyse_learner(audio: bytes, max_seconds: float) -> analyze.Features:
     samples = analyze.decode_audio(audio)
+    # Checked here, between decode and feature extraction, because this is the
+    # first point at which the true duration is known and the last point
+    # before anything expensive runs.
+    analyze.check_duration(samples, max_seconds)
     return analyze.extract(samples, trim=True)
 
 

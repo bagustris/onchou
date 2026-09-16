@@ -145,6 +145,7 @@ that script, so this README stays readable on GitHub.
 python server/tests/test_accent.py     # notation + cross-check vs the browser
 python server/tests/test_pipeline.py   # alignment, scoring, feedback
 python server/tests/test_reference.py  # accent override + orchestrator
+python server/tests/test_api.py        # endpoint validation, no engine needed
 for f in js/__tests__/*-test.js; do node "$f"; done
 
 # Against a real engine (skips when none is running)
@@ -179,9 +180,10 @@ of the utterance. Two consequences, both deliberate:
 - Its devoicing opinion is used only where it agrees on which vowel it heard.
   A misheard vowel carries no information about voicing, and trusting it
   anyway reports a correctly devoiced す as voiced.
-- It only claims you said the wrong thing when more than half the utterance
-  differs. A tighter threshold would have accused 8 of 25 known-correct
-  attempts.
+- It only claims you said the wrong thing when more than three quarters of the
+  utterance differs. Tighter thresholds accused known-correct attempts: one
+  third accused 8 of 25, one half accused 2 of 30. At that bar it catches
+  grossly different speech, not a subtly mispronounced sound.
 
 Fine-tuning a multi-speaker model such as kotoba-whisper against phone3-style
 targets remains the longer-term fix.
@@ -200,5 +202,8 @@ Apache-2.0. The VOICEVOX engine is LGPL-3.0 dual-licensed.
 
 The static app sends nothing anywhere. With the coach enabled, your recording
 is uploaded to whatever server you pointed it at, analysed, and not stored.
-The language model runs in that same container and only ever receives
-numbers, never audio.
+
+The language model runs in that same container and never receives your audio.
+It does receive what the analysis derived from it: the word and its reading,
+the carrier sentence, the kana of each mora, the measured high/low pattern,
+and the recognised phonemes when speech recognition is on.

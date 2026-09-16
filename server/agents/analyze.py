@@ -126,6 +126,22 @@ def _resample(samples: np.ndarray, sample_rate: int) -> np.ndarray:
     )
 
 
+def check_duration(samples: np.ndarray, max_seconds: float) -> None:
+    """Reject audio that is too long, before anything expensive touches it.
+
+    The byte limit on the upload does not bound this: a heavily compressed or
+    low-bitrate file stays well under it and still decodes to an arbitrarily
+    long waveform. F0 extraction, MFCCs, DTW and ASR all scale with that
+    length, so the check belongs immediately after decode rather than after
+    the pipeline has already run.
+    """
+    seconds = samples.size / SAMPLE_RATE
+    if seconds > max_seconds:
+        raise AudioDecodeError(
+            f"audio is {seconds:.0f}s; the limit is {max_seconds:.0f}s"
+        )
+
+
 def extract(samples: np.ndarray, *, trim: bool = True) -> Features:
     """Compute the full feature set for one recording."""
     import librosa

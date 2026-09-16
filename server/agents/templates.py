@@ -106,6 +106,30 @@ def render(evidence: Evidence) -> Verdict:
             source="template",
         )
 
+    if evidence.alignment.confidence != "high":
+        # A rejected alignment means the mora boundaries fell back to a linear
+        # guess, so every per-mora number describes a span that may not be the
+        # mora it is labelled with. Suppressing only the notes was not enough:
+        # the verdict, the primary error and both summaries were still derived
+        # from those same numbers, and the summary named a specific mora. The
+        # honest answer is that nothing about this attempt can be judged --
+        # including "correct", which would be just as unsupported.
+        return Verdict(
+            verdict="close",
+            primary_error="alignment_uncertain",
+            mora_notes=[],
+            summary_ja=(
+                "録音とお手本をうまく対応づけられませんでした。"
+                "お手本と同じ速さで、はっきり言い直してみてください。"
+            ),
+            summary_en=(
+                "Your recording could not be lined up against the model closely "
+                "enough to judge it. Try again at a similar speed to the model, "
+                "and a little more clearly."
+            ),
+            source="template",
+        )
+
     # The verdict is a similarity judgment, not a classification. Recovering
     # which accent type a speaker produced is only ~58% reliable from F0,
     # because the engine's own prosody smears the fall across morae; saying
@@ -115,10 +139,9 @@ def render(evidence: Evidence) -> Verdict:
     # falsely flagged correct speech in measurement.
     accent_ok = _within_tolerance(evidence)
 
-    if evidence.alignment.confidence == "high":
-        notes.extend(_accent_notes(evidence))
-        notes.extend(devoicing_notes)
-        notes.extend(_timing_notes(evidence))
+    notes.extend(_accent_notes(evidence))
+    notes.extend(devoicing_notes)
+    notes.extend(_timing_notes(evidence))
 
     primary = _primary_error(evidence, accent_ok, devoicing_notes)
     verdict = _verdict_word(evidence, accent_ok, primary)

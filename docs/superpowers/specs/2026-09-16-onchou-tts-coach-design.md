@@ -137,7 +137,7 @@ phrase, so the target word starts the phrase and a non-zero Kanjium number
 transfers directly. Heiban still needs the nucleus pushed past the whole
 phrase, frame included.
 
-### The particle is load-bearing
+### Why the following mora is load-bearing
 
 VOICEVOX's `accent` is a 1-based nucleus position that the engine clamps to
 the phrase's mora count (see `text_analyzer.py`'s
@@ -146,15 +146,16 @@ encoding for "no drop at all": **within one accent phrase, heiban and odaka
 are the same thing.**
 
 That is not an engine limitation, it is a fact about the language, and the
-app's own diagram has always acknowledged it with a trailing hollow dot. So
-when `accentNum` is 0 or equals the mora count, both the reference and the
-learner's attempt include a following が, and the nucleus is placed past the
-particle for heiban and on the last word mora for odaka. `server/accent.py`'s
-`needs_particle` and `voicevox_accent` own this.
+app's own diagram has always acknowledged it with a trailing hollow dot. It is
+why the carrier frame above exists: the mora after the word is the only place
+the distinction can appear, so heiban places the nucleus past the whole
+phrase and odaka leaves it on the last word mora. `server/accent.py`'s
+`voicevox_accent` owns this.
 
 This also closes a gap the research plan flagged: it wanted a recording
-protocol that continues into a following particle so a *real* trailing pitch
-exists to validate against. Now one does.
+protocol that continues past the word so a *real* trailing pitch exists to
+validate against. Now one does, for every word rather than only the ambiguous
+patterns.
 
 ### What the engine gives us for free
 
@@ -164,9 +165,15 @@ That is per-mora timing and devoicing ground truth with no analysis of the
 waveform at all. The engine also splits ー / っ / ん correctly, which the
 client's kana-based `moraSplit` approximates.
 
-`mora.pitch` is deliberately **not** used. Its units are not documented
-anywhere verifiable, so both sides of the comparison are measured instead
-with the same Praat extractor and the units cancel.
+`mora.pitch` **is** used, for the reference's own contour. Its units were not
+documented anywhere, which is why the first implementation avoided it; they
+were then established against a live engine, where 女声1 reported 5.55 for a
+mora whose measured F0 was 257 Hz and `e**5.55 = 257.2`. It is natural-log Hz.
+
+That unlocked the comparison the verdict rests on: the reference's intended
+contour, normalised to its own median, sits directly alongside the learner's
+measured one. The learner's side is still measured with Praat, so the two are
+normalised the same way and both lose their absolute pitch.
 
 ## Alignment
 

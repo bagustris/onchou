@@ -62,6 +62,12 @@ class Judge:
         self._llm: Any | None = None
         self._unavailable = False
         self._lock = asyncio.Lock()
+        # Separate from the load lock above. `llama_cpp.Llama` holds one model
+        # and one context; two concurrent `create_chat_completion` calls on it
+        # are not safe. The orchestrator also bounds this, but the guarantee
+        # belongs here, next to the object it protects, rather than depending
+        # on every caller remembering.
+        self._generation_lock = asyncio.Lock()
 
     @property
     def enabled(self) -> bool:
@@ -128,10 +134,11 @@ class Judge:
             return base
 
         try:
-            raw = await asyncio.wait_for(
-                asyncio.to_thread(self._generate, llm, evidence, base),
-                timeout=self._config.judge_timeout_s,
-            )
+            async with self._generation_lock:
+                raw = await asyncio.wait_for(
+                    asyncio.to_thread(self._generate, llm, evidence, base),
+                    timeout=self._config.judge_timeout_s,
+                )
         except asyncio.TimeoutError:
             log.info("judge timed out after %.0fs; using templates", self._config.judge_timeout_s)
             return base

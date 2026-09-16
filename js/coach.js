@@ -45,15 +45,21 @@
   // the query is encoded correctly -- a kana reading in a URL is exactly the
   // sort of thing that silently breaks when concatenated by hand.
   function referenceUrl(word, styleId) {
-    if (!word || !word.reading) return null;
+    if (!word || !word.reading || !styleId) return null;
     var params = new URLSearchParams({
       reading: word.reading,
       accentNum: String(word.accentNum),
-      styleId: String(styleId == null ? 0 : styleId),
+      styleId: String(styleId),
       // Without this the server would frame the word with the noun suffix
       // while the prompt showed the verb one.
       pos: word.pos || DEFAULT_POS,
     });
+    // The response is cached hard for a day, so the engine version has to be
+    // part of the URL. Otherwise a deploy that changes VOICEVOX leaves the
+    // learner hearing a stale reference while /api/attempt scores them
+    // against the new one, for the same parameters.
+    var version = state.health && state.health.voicevox && state.health.voicevox.version;
+    if (version) params.set('v', version);
     return BASE + '/reference?' + params.toString();
   }
 
@@ -157,9 +163,15 @@
           // the first is worth waiting on -- polling a server that has
           // already reported no engine just burns two minutes and then
           // reaches the same conclusion.
+          //
+          // A body that is not JSON is not this endpoint at all: a static
+          // host's 404 page, or a proxy's error page. Treating that as
+          // "starting" made a purely static deployment poll every five
+          // seconds for the full two-minute budget, waiting for an API that
+          // does not exist. The real endpoint always answers JSON.
           return response.json().then(
             function (payload) { return payload && payload.starting === true; },
-            function () { return true; }
+            function () { return false; }
           ).then(function (stillStarting) {
             if (!stillStarting || Date.now() > deadline) return false;
             if (onProgress) onProgress();
@@ -192,13 +204,16 @@
   // Chrome, Ogg in Firefox) as well as whatever a learner uploads.
   function submitAttempt(word, audio, styleId, filename) {
     if (!supported()) return Promise.reject(new Error('coach unavailable'));
+    if (!styleId) return Promise.reject(new Error('no reference voice selected'));
 
     var form = new FormData();
     form.append('audio', audio, filename || 'attempt.webm');
     form.append('word', word.word);
     form.append('reading', word.reading);
     form.append('accentNum', String(word.accentNum));
-    form.append('styleId', String(styleId == null ? 0 : styleId));
+    // Omitted rather than sent as 0: the server resolves a real Nemo style
+    // for a missing value, but 0 is not a speaker any version of Nemo has.
+    if (styleId) form.append('styleId', String(styleId));
     form.append('pos', word.pos || DEFAULT_POS);
 
     return fetch(BASE + '/attempt', { method: 'POST', body: form })

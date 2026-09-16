@@ -37,7 +37,7 @@
     settingAutoPlay: document.getElementById('setting-auto-play'),
     settingShowContour: document.getElementById('setting-show-contour'),
     coachRow: document.getElementById('coach-row'),
-    coachParticleHint: document.getElementById('coach-particle-hint'),
+    coachSentenceHint: document.getElementById('coach-sentence-hint'),
     coachStatus: document.getElementById('coach-status'),
     coachSummary: document.getElementById('coach-summary'),
     coachNotes: document.getElementById('coach-notes'),
@@ -91,7 +91,11 @@
   // Coach state. All of it stays inert when no backend answered the probe,
   // which is the normal case for the GitHub Pages deployment.
   var coachVoices = [];
-  var coachStyleId = 0;
+  // Null until /api/voices resolves a real style. Nemo's talk styles start at
+  // 10000, so the old default of 0 was never a valid speaker -- sending it
+  // produced a synthesis failure rather than a voice. `coachActive()` gates
+  // on this, so nothing can be submitted before a usable voice is known.
+  var coachStyleId = null;
   var coachReferenceAudio = null;
   // The word a pending analysis belongs to. Separate from `recordingWord`
   // because that is cleared in handleTrace, and the audio Blob arrives
@@ -168,7 +172,7 @@
     var levels = targetLevelsFor(word);
     els.targetDiagram.innerHTML = PitchDiagram.renderSVG(levels, { variant: 'target' });
     resetAttemptUI();
-    updateParticleHint();
+    updateSentenceHint();
     if (SettingsManager.get('autoPlayReference')) playReference();
   }
 
@@ -216,16 +220,11 @@
 
     // Prefer the VOICEVOX reference when a backend is available: it is a
     // natural voice and, unlike a browser voice, it is guaranteed to be
-    // saying the accent the learner is actually being scored against. A
-    // failure here falls through to speechSynthesis rather than surfacing.
+    // saying the accent the learner is actually being scored against. The
+    // shared helper also handles falling back to speechSynthesis.
     if (coachActive()) {
-      var word = currentWord;
-      playCoachReference(word).catch(function () {
-        if (currentWord !== word) return;
-        ReferenceAudio.readyVoices().then(function () {
-          return ReferenceAudio.speak(reading);
-        }).catch(function () { /* both routes gone; the note below covers it */ });
-      });
+      playReferenceLeg(currentWord)
+        .catch(function () { /* both routes gone; the note below covers it */ });
       return;
     }
 
@@ -245,6 +244,7 @@
   // happens to exist.
   function coachActive() {
     return !!(typeof Coach !== 'undefined' && Coach.state.available
+      && coachStyleId
       && SettingsManager.get('coachEnabled'));
   }
 
@@ -261,18 +261,38 @@
       var health = Coach.state.health;
       var worthWaiting = !health || (health.voicevox && health.voicevox.starting);
       if (!worthWaiting) return false;
-      return Coach.waitUntilWarm();
+      // Without a progress callback the cold start was completely silent for
+      // the 30-60 seconds a sleeping Space takes to resume, even though the
+      // deployment docs promise a waking state.
+      showCoachStatus('Waking the pronunciation coach… this takes up to a minute.');
+      return Coach.waitUntilWarm(function () {
+        showCoachStatus('Still waking the pronunciation coach…');
+      });
     }).then(function (available) {
-      if (!available) return;
-      els.settingCoachRow.hidden = false;
-      els.settingCoach.checked = SettingsManager.get('coachEnabled') === true;
-      applyCoachVisibility();
+      if (!available) {
+        clearCoachFeedback();
+        els.coachRow.hidden = true;
+        return;
+      }
+      // The voice must resolve before the coach is offered: without a real
+      // style id every request would carry an invalid speaker.
       return Coach.voices().then(function (voices) {
         coachVoices = voices;
-        els.settingVoiceRow.hidden = voices.length === 0;
         coachStyleId = Coach.pickVoice(voices, SettingsManager.get('voiceGender'));
-      }).catch(function () { /* voices are optional; the default style works */ });
-    }).catch(function () { /* absent backend is the normal case */ });
+        if (!coachStyleId) return;
+        els.settingVoiceRow.hidden = voices.length === 0;
+        els.settingCoachRow.hidden = false;
+        els.settingCoach.checked = SettingsManager.get('coachEnabled') === true;
+        clearCoachFeedback();
+        els.coachRow.hidden = true;
+        applyCoachVisibility();
+      });
+    }).catch(function () {
+      // An absent backend is the normal case on GitHub Pages, and a failed
+      // voice lookup leaves the coach off rather than half-enabled.
+      clearCoachFeedback();
+      els.coachRow.hidden = true;
+    });
   }
 
   // Reveals the parts of the UI that only work with a backend.
@@ -283,7 +303,7 @@
       clearCoachFeedback();
       els.coachRow.hidden = true;
     }
-    updateParticleHint();
+    updateSentenceHint();
   }
 
   // Shows the sentence to say. Every word is practised inside a carrier
@@ -291,15 +311,15 @@
   // heiban from odaka, and what gives an accent whose drop lands on a
   // devoiced mora somewhere to land. Saying the bare word would produce
   // fewer morae than the reference and misalign everything after.
-  function updateParticleHint() {
-    if (!els.coachParticleHint) return;
+  function updateSentenceHint() {
+    if (!els.coachSentenceHint) return;
     var show = !!(currentWord && coachActive());
-    els.coachParticleHint.hidden = !show;
+    els.coachSentenceHint.hidden = !show;
     if (!show) {
-      els.coachParticleHint.textContent = '';
+      els.coachSentenceHint.textContent = '';
       return;
     }
-    els.coachParticleHint.textContent =
+    els.coachSentenceHint.textContent =
       '「' + Coach.carrierText(currentWord) + '」と文で言ってください'
       + ' / say the whole sentence';
   }
@@ -425,6 +445,34 @@
       coachReferenceAudio.pause();
       coachReferenceAudio.currentTime = 0;
     } catch (e) { /* ignore */ }
+  }
+
+  // Plays whichever reference is authoritative right now, and cancels
+  // whichever might still be playing. Both Play and Compare route through
+  // these, so there is one path rather than three.
+  //
+  // Compare in particular has to: its whole point is hearing the reference
+  // and the attempt back to back, and in coach mode the attempt was scored
+  // against the VOICEVOX carrier sentence. Speaking the bare reading through
+  // the browser voice instead would compare against audio that was never
+  // involved, and could overlap a coach clip still playing.
+  function playReferenceLeg(word) {
+    if (coachActive()) {
+      return playCoachReference(word).catch(function () {
+        // A failed coach clip falls back rather than aborting the compare.
+        return ReferenceAudio.readyVoices().then(function () {
+          return ReferenceAudio.speak(word.reading);
+        });
+      });
+    }
+    return ReferenceAudio.readyVoices().then(function () {
+      return ReferenceAudio.speak(word.reading);
+    });
+  }
+
+  function cancelAnyReference() {
+    ReferenceAudio.cancel();
+    cancelCoachReference();
   }
 
   function disablePlayButton(noteText) {
@@ -619,22 +667,22 @@
     els.playbackNote.hidden = true;
     els.playbackNote.textContent = '';
 
-    var reading = currentWord.reading;
+    var word = currentWord;
     // A missing, failed, or silently-hanging reference voice must not swallow
     // the learner's own playback -- both the .catch and the timeout fall
     // through to the attempt rather than aborting the compare.
-    var referenceLeg = playPermanentlyUnavailable
+    //
+    // `playPermanentlyUnavailable` only describes the browser voice, so it
+    // must not skip the coach reference, which is a different source entirely.
+    var referenceLeg = (playPermanentlyUnavailable && !coachActive())
       ? Promise.resolve(null)
-      : withTimeout(
-        ReferenceAudio.readyVoices().then(function () { return ReferenceAudio.speak(reading); }),
-        REFERENCE_TIMEOUT_MS
-      );
+      : withTimeout(playReferenceLeg(word), REFERENCE_TIMEOUT_MS);
 
     referenceLeg
       .then(function () {
-        // If the utterance is still going (i.e. the timeout above won the
-        // race), stop it so the two clips don't talk over each other.
-        ReferenceAudio.cancel();
+        // If the clip is still going (i.e. the timeout above won the race),
+        // stop it so the two don't talk over each other.
+        cancelAnyReference();
       })
       .then(function () {
         return new Promise(function (resolve) { setTimeout(resolve, COMPARE_GAP_MS); });
@@ -699,6 +747,15 @@
         'This tab was in the background while recording, so the pitch trace is too sparse to score -- keep onchou visible and try again.';
       return;
     }
+
+    // In coach mode the learner said a whole carrier sentence (さくらです),
+    // but this local path can only divide a trace into the *word's* morae --
+    // it knows nothing about the frame. Scoring anyway squeezes the entire
+    // sentence into the word's mora count, producing a diagram and a score
+    // that look plausible and are simply wrong. The server segments against
+    // the reference's real boundaries, so it is authoritative here; a coach
+    // failure reports itself rather than falling back to this.
+    if (coachActive()) return;
 
     var moraCount = moraCountFor(word);
     var segmented = MoraSegment.segmentByMora(trace, moraCount);

@@ -72,6 +72,12 @@ class ReferenceAgent:
         self, reading: str, accent_num: int, style_id: int, pos: str | None = None
     ) -> ReferenceResult:
         """Synthesize the carrier sentence for `reading` at the Kanjium accent."""
+        # Readiness first, because the cache key includes the engine version
+        # and `ensure_ready` is what discovers it. Keying before this made the
+        # first request of every process write under an "unknown" key that no
+        # later request would ever look up again.
+        await self._engine.ensure_ready()
+
         # The frame is part of what is synthesized, so it belongs in the key.
         key = self.cache_key(reading, accent_num, style_id, frame_for(pos))
 
@@ -79,8 +85,6 @@ class ReferenceAgent:
         if cached is not None:
             payload, wav = cached
             return ReferenceResult(Reference.model_validate(payload), wav)
-
-        await self._engine.ensure_ready()
 
         text = carrier_text(reading, pos)
         query = await self._engine.audio_query(text, style_id)

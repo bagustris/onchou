@@ -26,10 +26,11 @@ language model that writes the feedback.
 4. Your recording is aligned against the reference so each mora can be
    compared individually, and you get per-mora feedback.
 
-For heiban and odaka words you will be asked to say the word with が after
-it. That is not padding. Those two patterns are identical across the word
-itself and only differ on the following particle, so without it there is
-nothing to measure.
+You are asked to say a short sentence rather than the bare word: 肉 becomes
+にくです, 食べる becomes 食べるから. Say the whole thing. Only the word and the
+mora right after it are scored, and that extra mora is the point: heiban and
+odaka words are identical across the word itself and differ only in what
+follows, so without it there is nothing to measure.
 
 ## First load
 
@@ -41,9 +42,13 @@ still works.
 
 ## Privacy
 
-Your recording is sent to this Space to be analysed and is not stored. The
-language model that writes the feedback runs inside this container and only
-ever sees numbers, never your audio.
+Your recording is sent to this Space to be analysed and is not stored.
+
+The language model that writes the feedback runs inside this container and
+never receives your audio. It does receive what the analysis derived from it:
+the word and its reading, the sentence you were asked to say, the kana of each
+mora, the high/low pattern measured against the model, and, when speech
+recognition is on, the phonemes it heard.
 
 ## Credits
 
