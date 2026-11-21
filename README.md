@@ -127,8 +127,8 @@ voice, and every timing tolerance scales with it. See
 
 The screenshots below are from the real coach and VOICEVOX engine. The
 "learner" was the engine's own voice saying 卵 (たまご, nakadaka), fed in as
-the microphone. [Step 6](#6-a-mistake) shows the same word said with the
-wrong, flat accent.
+the microphone. [Step 6](#6-a-mistake) shows a mistake: 猫 (ねこ, atamadaka)
+said with a flat accent.
 
 #### 1. Start the engine and the server
 
@@ -162,11 +162,9 @@ the karaoke's timing tolerances widen with it.
 #### 3. Listen to the model
 
 The target diagram shows the whole sentence you will say, with its kana. The
-solid dots are the word, and the hollow dot is the syllable after it. Both
-are scored, because that syllable is what tells heiban from odaka. The faded
-dashed part, here the す of です, is drawn so you can see the whole
-sentence's pitch, but it is never scored. Press **▶ Play** to hear the
-model.
+solid dots are the word, and only the word is scored. The faded dashed part,
+here です, is drawn so you can see the whole sentence's pitch. It is always
+treated as correct and never counted. Press **▶ Play** to hear the model.
 
 <img src="img/02-word-card.png" alt="Word card for 卵 with the target diagram たまごです" width="320">
 
@@ -189,22 +187,31 @@ the take stops by itself at the end.
 
 #### 5. Read the result
 
-The karaoke line gives the share of scored syllables you hit, and your
-timing. Every scored syllable counts, including any you never reached. Below
-it, the coach gives the detailed verdict, measured against the model after
-lining your recording up with it. **⇄ Compare** plays the model and then
-your take.
+The karaoke line gives how many of the word's syllables you got right, out of
+all of them, and your timing. たまご is always out of 3. Two right reads 2/3,
+never 2/2, and a syllable you never reached counts against you. A syllable
+that should be whispered (devoiced), or the small っ, is right when you keep it
+quiet. です and こと always show as correct and never count. Below it, the
+coach gives the detailed verdict, measured against the model after lining
+your recording up with it. **⇄ Compare** plays the model and then your take.
 
-<img src="img/05-result.png" alt="Result: 100%, 4 of 4 morae, with the coach's verdict" width="320">
+<img src="img/05-result.png" alt="Result: 100%, 3 of 3 morae, with the coach's verdict" width="320">
 
 #### 6. A mistake
 
-The same word said flat (heiban) instead of with its drop after ま. The drop
-into で is missing, so で turns red on its bar and in the lyric line, the
-karaoke reads 3 of 4, and the coach says the pitch stayed level where the
-model falls.
+猫 (ねこ) is atamadaka, so the pitch falls after ね. Said flat instead, the
+fall into こ is missing. こ turns red on its bar and in the lyric line, the
+karaoke reads 1 of 2, and the coach says the pitch stayed level where the
+model falls. です stays green, because it is always treated as correct.
 
-<img src="img/06-mistake.png" alt="Result for a flat reading: で red, 3 of 4 morae" width="320">
+<img src="img/06-mistake.png" alt="Result for a flat reading of ねこ: こ red, 1 of 2 morae" width="320">
+
+**Not every wrong accent shows up.** The frame is always treated as
+correct, but heiban and odaka differ only on the syllable after the word.
+The model voice also often lands a word's drop on that syllable. So some
+mistakes go unnoticed: たまご said flat, for example, scores 3/3. On a
+40-word test, the score and the coach caught 45% of wrong accents this way.
+Scoring the frame's first syllable caught 75%. See the karaoke design doc.
 
 ### What it adds
 
@@ -212,10 +219,11 @@ model falls.
   carrier frame chosen by its word class (`wordClass` in `data/words.json`:
   noun, verb-u, verb-ru, verb-irr, adj-i, adj-na, adj-pre, adv, expr). 肉 is
   practised as `にくです`, 食べる as `食べること` and 大きな as `大きなこと`,
-  since `食べるです` and `大きなです` are not Japanese. The word plus the
-  following mora is scored; the rest is spoken so the prosody is natural.
-  That mora is what separates heiban from odaka, and what gives an accent
-  whose drop lands on a devoiced mora somewhere to fall.
+  since `食べるです` and `大きなです` are not Japanese. Only the word is
+  scored. The frame is spoken so the prosody is natural, and it is always
+  treated as correct. **The trade-off:** heiban and odaka differ only on
+  the syllable after the word, so neither the score nor the verdict
+  tells those two apart. See the karaoke design doc for the measurements.
 - **VOICEVOX Nemo reference audio**, male or female, synthesized at the
   accent from `data/words.json` rather than at whatever the voice would have
   guessed.

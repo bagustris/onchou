@@ -300,7 +300,9 @@ def test_orchestrator_produces_evidence_and_a_verdict() -> None:
     # Word (4) plus the frame's first mora. The rest of です is context and
     # must never reach the score.
     assert len(evidence.moras) == 5, len(evidence.moras)
-    assert evidence.total == 5
+    # The count is the word's own morae (あのひと = 4); the frame's で is
+    # measured for the verdict but never counted.
+    assert evidence.total == 4
     assert evidence.alignment.method in ("dtw", "linear")
     # With no judge model configured, the deterministic renderer must answer.
     assert verdict.source == "template"

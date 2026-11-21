@@ -192,10 +192,9 @@
 
   // The target diagram. In coach mode the learner says a whole carrier
   // sentence (さくらです), so the diagram shows all of it with kana under each
-  // dot: the word, the frame's first mora (the hollow dot -- scored, it is
-  // what separates heiban from odaka), and the rest of the frame faded and
-  // dashed, because it is never scored. Without the coach it stays the
-  // word-plus-hollow-dot diagram it has always been.
+  // dot: the word solid, and the whole frame faded and dashed, because the
+  // frame is always treated as correct and never scored. Without the coach
+  // it stays the word-plus-hollow-dot diagram it has always been.
   function renderTargetDiagram() {
     var word = currentWord;
     if (!word) return;
@@ -212,7 +211,8 @@
     var full = levels.concat(frame.slice(1).map(function () { return trailing; }));
     els.targetDiagram.innerHTML = PitchDiagram.renderSVG(full, {
       variant: 'target',
-      context: frame.length - 1,
+      trailing: false,
+      context: frame.length,
       kana: PitchDiagram.moraSplit(word.reading).concat(frame),
       label: Coach.carrierText(word) + ' ' + full.join(''),
     });

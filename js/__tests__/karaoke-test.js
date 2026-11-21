@@ -106,7 +106,8 @@ test('timeline keeps devoicing and the scored span', () => {
   const tl = Karaoke.buildTimeline(reference(), 1.0);
   assert.strictEqual(tl.moras[4].rel, null, 'devoiced す has no pitch target');
   assert.strictEqual(tl.moras[4].devoiced, true);
-  assert.deepStrictEqual(tl.moras.map((m) => m.scored), [true, true, true, true, false]);
+  // Only the word (さくら) is scored; で and す are context.
+  assert.deepStrictEqual(tl.moras.map((m) => m.scored), [true, true, true, false, false]);
   assert.ok(tl.range.min < -1.5 && tl.range.max > 2.0);
 });
 
@@ -128,7 +129,7 @@ test('a faithful imitation in another key is all green and on time', () => {
   assert.strictEqual(summary.score, 100);
   assert.strictEqual(summary.timing, 'none');
   assert.strictEqual(Karaoke.grade(summary), 'good');
-  assert.deepStrictEqual(summary.moras.map((m) => m.status), ['hit', 'hit', 'hit', 'hit', 'context']);
+  assert.deepStrictEqual(summary.moras.map((m) => m.status), ['hit', 'hit', 'hit', 'given', 'given']);
   near(summary.onsetS, 0, 0.011);
 });
 
@@ -139,12 +140,12 @@ test('a flat contour cannot be offset into a match', () => {
   // The reference rises 3.5 st into く and is level after it. A flat reading
   // misses exactly that step -- and must not be rescued by comparing a hop
   // in く with its own level through the next mora's slack window.
-  assert.deepStrictEqual(summary.moras.map((m) => m.status), ['hit', 'miss', 'hit', 'hit', 'context']);
-  assert.strictEqual(summary.moraHits, 3);
-  assert.strictEqual(summary.moraTotal, 4);
+  assert.deepStrictEqual(summary.moras.map((m) => m.status), ['hit', 'miss', 'hit', 'given', 'given']);
+  assert.strictEqual(summary.moraHits, 2);
+  assert.strictEqual(summary.moraTotal, 3);
   // Not green, however many hops were right: the accent step was missed.
   assert.notStrictEqual(Karaoke.grade(summary), 'good');
-  assert.ok(Karaoke.summaryText(summary).includes('3/4拍'), Karaoke.summaryText(summary));
+  assert.ok(Karaoke.summaryText(summary).includes('2/3拍'), Karaoke.summaryText(summary));
 });
 
 test('an octave error from the tracker is folded, not scored as a miss', () => {
@@ -214,15 +215,15 @@ test('every scored mora counts, including ones never reached', () => {
   // scored morae are misses, not left out. This read "100% (1/1)" before.
   const base = imitation(tl, { key: 4 });
   const { summary } = score(tl, (t) => (t < tl.moras[0].end ? base(t) : null));
-  assert.deepStrictEqual(summary.moras.map((m) => m.status), ['hit', 'miss', 'miss', 'miss', 'context']);
-  assert.strictEqual(summary.moraTotal, 4);
-  assert.strictEqual(summary.score, 25);
+  assert.deepStrictEqual(summary.moras.map((m) => m.status), ['hit', 'miss', 'miss', 'given', 'given']);
+  assert.strictEqual(summary.moraTotal, 3);
+  assert.strictEqual(summary.score, 33);
+  assert.ok(Karaoke.summaryText(summary).includes('1/3拍'), 'never 1/1');
   assert.strictEqual(Karaoke.grade(summary), 'poor');
 });
 
-test('carrier-frame morae after the first are drawn but never judged', () => {
-  // たべること: た べ る are the word, こ is the scored frame mora, と is
-  // context only.
+test('the carrier frame is drawn but never judged', () => {
+  // たべること: た べ る are the word; こ and と are context only.
   const lengths = [0.13, 0.13, 0.12, 0.12, 0.13];
   const kana = ['た', 'べ', 'る', 'こ', 'と'];
   const rel = [-1.0, 2.0, -1.0, -2.0, -2.5];
@@ -241,8 +242,9 @@ test('carrier-frame morae after the first are drawn but never judged', () => {
     return st != null && t >= tl.moras[4].start ? st + 8 : st;
   });
   assert.strictEqual(summary.score, 100, 'と must not cost anything');
-  assert.strictEqual(summary.moraTotal, 4);
-  assert.strictEqual(summary.moras[4].status, 'context');
+  assert.strictEqual(summary.moraTotal, 3);
+  assert.strictEqual(summary.moras[3].status, 'given');
+  assert.strictEqual(summary.moras[4].status, 'given');
   const inTo = judged.filter((f) => f.t >= tl.moras[4].start + 0.05 && f.t < tl.moras[4].end && f.st != null);
   assert.ok(inTo.length > 0 && inTo.every((f) => f.status === 'context'), 'と hops are context');
   assert.ok(inTo.every((f) => f.mapped != null), 'と hops are still placed on the lane');
@@ -291,6 +293,47 @@ test('alignment does not rescue a wrong contour', () => {
   const tl = Karaoke.buildTimeline(reference(), 1.0);
   const { summary } = score(tl, imitation(tl, { flat: true, delay: 0.2 }));
   assert.strictEqual(summary.moras[1].status, 'miss', 'the missed rise into く stays red');
+});
+
+test('no hop is ever judged against, or painted on, a frame mora', () => {
+  const tl = Karaoke.buildTimeline(reference(), 1.0);
+  const { summary } = score(tl, imitation(tl, { flat: true }));
+  const onFrame = summary.frames.filter((f) => f.moraIndex != null && !tl.moras[f.moraIndex].scored
+    && (f.status === 'hit' || f.status === 'miss'));
+  assert.strictEqual(onFrame.length, 0, `${onFrame.length} judged hops on frame morae`);
+});
+
+test('two of three right reads 2/3, never 2/2', () => {
+  const tl = Karaoke.buildTimeline(reference(), 1.0);
+  // さ and く right, ら never voiced at all.
+  const base = imitation(tl, { key: 4 });
+  const { summary } = score(tl, (t) => (t < tl.moras[1].end ? base(t) : null));
+  assert.strictEqual(summary.moraHits, 2);
+  assert.strictEqual(summary.moraTotal, 3);
+  assert.ok(Karaoke.summaryText(summary).includes('2/3拍'), Karaoke.summaryText(summary));
+});
+
+test('a devoiced word mora counts, and is right when kept quiet', () => {
+  // あした-like: あ し(devoiced) た + です. し has no pitch target.
+  const lengths = [0.13, 0.12, 0.13, 0.12, 0.14];
+  const kana = ['あ', 'し', 'た', 'で', 'す'];
+  const rel = [-1.0, null, 2.0, -2.0, null];
+  let cursor = 0.1;
+  const moras = kana.map((k, i) => {
+    const start = cursor;
+    cursor += lengths[i];
+    return { kana: k, devoiced: rel[i] === null, rel_semitones: rel[i], start_s: start, end_s: cursor,
+      is_particle: i === 3, is_scored: i < 4 };
+  });
+  const tl = Karaoke.buildTimeline({ moras }, 1.0);
+  const base = imitation(tl, { key: 2 });
+  const quiet = score(tl, base).summary;
+  assert.strictEqual(quiet.moraTotal, 3, "し is one of the word's morae");
+  assert.deepStrictEqual(quiet.moras.slice(0, 3).map((m) => m.status), ['hit', 'hit', 'hit']);
+  // Voicing し (at any pitch) where it should be whispered is a miss.
+  const sung = score(tl, (t) => (t >= tl.moras[1].start && t < tl.moras[1].end ? 5 : base(t))).summary;
+  assert.strictEqual(sung.moras[1].status, 'miss');
+  assert.strictEqual(sung.moraHits, 2);
 });
 
 test('silence scores nothing rather than zero', () => {

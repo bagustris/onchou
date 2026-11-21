@@ -45,6 +45,9 @@ MATCH_TOLERANCE_SEMITONES = 2.0
 # undetectable. The absolute frame floor stops a one-frame tracker blip from
 # defining a mora's pitch when the ratio happens to look acceptable.
 MIN_VOICED_RATIO = 0.20
+# A pitchless reference mora that is not devoiced (the silence of っ) is
+# matched when the learner's version of it is mostly unvoiced too.
+QUIET_MAX_VOICED_RATIO = 0.5
 MIN_VOICED_FRAMES = 3
 
 # Devoicing is only called when the pitch is gone *and* the waveform is
@@ -138,7 +141,12 @@ def score(
             devoiced=_devoicing_call(measure, ref_mora, asr, index),
         ))
 
-    worst_index, max_deviation = _worst_deviation(moras)
+    # The carrier frame is always treated as correct (2026-11-22): its first
+    # mora is still measured and reported, but it never decides the verdict.
+    # That mora is the only place heiban and odaka differ, so the coach no
+    # longer faults that pair -- and no longer raises false alarms on it.
+    n_word = max(0, min(n_moras, reference.scored_moras - 1))
+    worst_index, max_deviation = _worst_deviation(moras[:n_word])
 
     nucleus = _detect_nucleus(rel_for_nucleus)
 
@@ -167,7 +175,7 @@ def score(
     if not alignment.confident or not measurable:
         detected_type = "unknown"
 
-    matched, unclear = _agreement(moras, reference)
+    matched, unclear, word_total = _agreement(moras, reference)
 
     return Evidence(
         word=word,
@@ -192,7 +200,10 @@ def score(
             else karaoke_timing(reference, learner, karaoke[0], karaoke[1])
         ),
         matched=matched,
-        total=len(moras),
+        # The word's own morae only. The carrier frame -- including its
+        # first mora, which still informs the verdict about the drop after
+        # the word -- is never part of the count: たまご is out of 3, not 4.
+        total=word_total,
         unclear=unclear,
         max_deviation_semitones=_round(max_deviation),
         worst_mora_index=worst_index,
@@ -485,7 +496,7 @@ def _accent_is_measurable(rel: list[float | None], accent_num: int) -> bool:
     return any(value is not None for value in rel[after:])
 
 
-def _agreement(moras: list[LearnerMora], reference: Reference) -> tuple[int, int]:
+def _agreement(moras: list[LearnerMora], reference: Reference) -> tuple[int, int, int]:
     """Per-mora agreement with the reference's own realisation.
 
     Compared against how the reference *sounds*, not against the abstract
@@ -505,11 +516,31 @@ def _agreement(moras: list[LearnerMora], reference: Reference) -> tuple[int, int
     failing while inaudible ones pass.
 
     An unclear mora is neither right nor wrong -- the same three-way treatment
-    `js/mora-segment.js` already uses.
+    `js/mora-segment.js` already uses -- but it still counts toward the total.
+
+    Only the WORD's morae are counted, and all of them are: the total is
+    always the word's mora count, so a learner who gets two of three right
+    reads 2/3, never 2/2. A mora with no pitch in the reference (devoiced, or
+    the silence of っ) is matched when the learner kept it quiet too --
+    devoiced as judged by `_devoicing_call`, otherwise mostly unvoiced. The
+    carrier frame is evidence for the verdict but never part of this count.
+
+    Returns (matched, unclear, total).
     """
+    n_word = max(0, min(len(moras), reference.scored_moras - 1))
     matched = 0
     unclear = 0
-    for index, mora in enumerate(moras):
+    for index, mora in enumerate(moras[:n_word]):
+        ref_mora = reference.moras[index]
+        if ref_mora.rel_semitones is None:
+            if ref_mora.devoiced:
+                if mora.devoiced is None:
+                    unclear += 1
+                elif mora.devoiced:
+                    matched += 1
+            elif mora.voiced_ratio < QUIET_MAX_VOICED_RATIO:
+                matched += 1
+            continue
         if index == 0:
             # The first mora has no step into it, so it is judged on level
             # alone -- there is nothing else available, and an utterance's
@@ -528,7 +559,7 @@ def _agreement(moras: list[LearnerMora], reference: Reference) -> tuple[int, int
             continue
         if abs(mora.step_deviation_semitones) <= MATCH_TOLERANCE_SEMITONES:
             matched += 1
-    return matched, unclear
+    return matched, unclear, n_word
 
 
 def _round(value: float | None) -> float | None:

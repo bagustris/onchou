@@ -515,6 +515,82 @@ def test_judge_prompt_mentions_karaoke_timing_only_when_present() -> None:
     assert "Karaoke" not in _build_prompt(plain, templates.render(plain))
 
 
+def test_agreement_counts_every_word_mora_and_nothing_else() -> None:
+    """たまごです: 3 word morae plus で. The total is always 3, whatever was
+    reached, and a devoiced mora counts when the learner devoiced it."""
+    from server.models import LearnerMora
+
+    def ref(kana, rel, devoiced=False, particle=False):
+        return ReferenceMora(kana=kana, vowel="U" if devoiced else "a", devoiced=devoiced,
+                             level="H", rel_semitones=rel, start_s=0, vowel_start_s=0, end_s=0.1,
+                             is_particle=particle)
+
+    def learner(i, kana, rel, step_dev, devoiced=None, voiced=0.9):
+        return LearnerMora(index=i, kana=kana, rel_semitones=rel, delta_semitones=None, level="H",
+                           step_deviation_semitones=step_dev, duration_ratio=1.0,
+                           voiced_ratio=voiced, devoiced=devoiced)
+
+    reference = Reference(
+        reading="たまご", carrier_text="たまごです", accent_num=2, accent_type="nakadaka",
+        style_id=1, scored_moras=4, duration_s=1.0,
+        moras=[ref("た", -1.0), ref("ま", 1.0), ref("ご", 2.0), ref("で", -2.5, particle=True)],
+    )
+    # Only the first mora right; ご never reached; で wildly off.
+    moras = [learner(0, "た", -1.0, None), learner(1, "ま", -3.0, -4.0),
+             learner(2, "ご", None, None, voiced=0.0), learner(3, "で", 5.0, 9.0)]
+    matched, unclear, total = score_mod._agreement(moras, reference)
+    assert total == 3, "the frame's で must not be counted"
+    assert (matched, unclear) == (1, 1), (matched, unclear)
+
+    # A devoiced mora (す of すき): matched only when the learner devoiced it.
+    reference = Reference(
+        reading="すき", carrier_text="すきです", accent_num=2, accent_type="odaka",
+        style_id=1, scored_moras=3, duration_s=1.0,
+        moras=[ref("す", None, devoiced=True), ref("き", 1.0), ref("で", -2.0, particle=True)],
+    )
+    for learner_devoiced, expected in ((True, 1), (False, 0)):
+        moras = [learner(0, "す", None, None, devoiced=learner_devoiced, voiced=0.1),
+                 learner(1, "き", 1.0, 0.5), learner(2, "で", -2.0, 0.0)]
+        matched, _, total = score_mod._agreement(moras, reference)
+        assert total == 2
+        assert matched == expected + 1, (learner_devoiced, matched)
+
+
+def test_the_frame_mora_is_always_treated_as_correct() -> None:
+    """A heiban word (3 morae) plus its frame mora. Dropping on the frame
+    mora -- saying it odaka -- is not faulted and not counted; an error
+    inside the word still is."""
+    vowels = ["a", "o", "i", "o"]
+    ref_levels = ["L", "H", "H", "H"]
+    ref_samples, ref_bounds = synth.word(list(zip(vowels, ref_levels)))
+    reference = _reference(ref_bounds, ref_levels, accent_num=0)
+    reference.moras[3].is_particle = True
+    reference.scored_moras = 4  # the word plus the frame mora, as served
+    ref_features = _features(ref_samples)
+
+    def judge(levels):
+        samples, _ = synth.word(list(zip(vowels, levels)))
+        learner = _features(samples)
+        alignment = align_mod.align(learner, ref_features, ref_bounds)
+        evidence = score_mod.score(word="w", reference=reference, learner=learner, alignment=alignment)
+        return evidence, templates.render(evidence)
+
+    # Pitch only: this synthetic fixture's durations sit right at the
+    # per-mora timing threshold, so timing notes come and go with it.
+    pitch_errors = ("accent_place", "no_drop", "extra_drop")
+
+    evidence, verdict = judge(["L", "H", "H", "L"])   # odaka-style drop on the frame
+    assert evidence.total == 3, evidence.total
+    assert evidence.matched == 3, evidence.matched
+    assert verdict.primary_error not in pitch_errors, verdict.primary_error
+    assert verdict.verdict != "wrong"
+    assert all(note.index != 3 for note in verdict.mora_notes), verdict.mora_notes
+
+    evidence, verdict = judge(["L", "L", "H", "H"])   # wrong inside the word
+    assert evidence.total == 3
+    assert verdict.primary_error in pitch_errors, "an error inside the word must still be caught"
+
+
 def _main() -> int:
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
     failed = 0

@@ -113,7 +113,11 @@
         voiceStart: (voicelessOnset ? vowelStart : m.start_s) - origin,
         rel: rel,
         devoiced: !!m.devoiced,
-        scored: m.is_scored !== false,
+        // Only the word's own morae are scored. The whole carrier frame --
+        // including its first mora, which the server still uses as evidence
+        // for the drop after the word -- is drawn as context and never
+        // counted: たまごです is scored out of 3.
+        scored: m.is_scored !== false && !m.is_particle,
         particle: !!m.is_particle,
       };
     });
@@ -250,7 +254,10 @@
     var inputs = [];
     var offsets = [];
     var frames = [];
-    var perMora = timeline.moras.map(function () { return { hits: 0, misses: 0 }; });
+    // hits/misses: judged hops on a mora with pitch. quiet/loud: unvoiced and
+    // voiced hops on a scored mora with none (devoiced, or the silence of っ),
+    // which is right when it is kept quiet.
+    var perMora = timeline.moras.map(function () { return { hits: 0, misses: 0, quiet: 0, loud: 0 }; });
     // Voiced semitone values heard inside each mora's own window.
     var heard = timeline.moras.map(function () { return []; });
     var voicedRun = 0;
@@ -303,6 +310,11 @@
 
       if (frame.hz == null || !(frame.hz > 0)) {
         voicedRun = 0;
+        if (rawT >= timeline.barStart && rawT <= timeline.barEnd) {
+          judged.t = toReference(rawT);
+          var silentIn = moraAt(timeline, judged.t);
+          if (silentIn && silentIn.scored && silentIn.rel == null) perMora[silentIn.index].quiet += 1;
+        }
         frames.push(judged);
         return judged;
       }
@@ -337,6 +349,7 @@
           judged.mapped = exact.rel + deviation(st, exact, exact.index);
         } else {
           judged.status = 'idle';
+          if (exact && exact.scored && exact.rel == null) perMora[exact.index].loud += 1;
         }
         judged.moraIndex = exact ? exact.index : null;
         frames.push(judged);
@@ -352,11 +365,14 @@
 
       // Attribute the hop to the mora it is actually inside when that mora
       // has a target, so a slack-matched hop does not inflate a neighbour.
-      var owner = (exact && exact.rel != null) ? exact : best;
+      // Never an unscored frame mora: a hop just inside で that the slack
+      // matched against the word's last mora belongs to that mora, or it
+      // would paint red on a bar that is always treated as correct.
+      var owner = (exact && exact.rel != null && exact.scored) ? exact : best;
       var ownerDiff = owner === best ? bestDiff : deviation(st, owner, exact ? exact.index : null);
       var hit = Math.abs(bestDiff) <= PITCH_TOLERANCE_ST;
 
-      if (exact && exact.rel != null) {
+      if (exact && exact.rel != null && exact.scored) {
         heard[exact.index].push(st);
         offsets.push(st - exact.rel);
       }
@@ -377,9 +393,21 @@
     // learner never reached: too little voice there is a miss, not a mora
     // left out of the count. Leaving unreached morae out made a take stopped
     // after the first syllable read "100% (1/1)".
+    // The carrier frame (です, こと) is always 'given': treated as correct,
+    // shown green, never counted. Whatever the learner does on it is not
+    // judged -- including the drop after the word, which is the only place
+    // heiban and odaka differ, so the karaoke does not tell those two apart.
+    // That is a deliberate choice (2026-11-22): a frame syllable can never
+    // turn red, so it can never be a false alarm either.
     function moraStatus(counts, mora) {
-      if (!mora.scored) return 'context';
-      if (mora.rel == null) return mora.devoiced ? 'devoiced' : 'none';
+      if (!mora.scored) return 'given';
+      if (mora.rel == null) {
+        // Devoiced, or っ: right when kept quiet, wrong when voiced, and a
+        // miss when never reached -- it is still one of the word's morae.
+        var heardHops = counts.quiet + counts.loud;
+        if (heardHops < MIN_MORA_FRAMES) return 'miss';
+        return counts.loud / heardHops >= 0.5 ? 'miss' : 'hit';
+      }
       var total = counts.hits + counts.misses;
       if (total < MIN_MORA_FRAMES) return 'miss';
       return counts.hits / total >= MORA_HIT_RATIO ? 'hit' : 'miss';
@@ -497,7 +525,9 @@
       // simply ignored morae they never reached, so a flat reading of a
       // falling word read ~80% and a take stopped after one syllable read
       // 100%. Devoiced morae have no pitch to judge and are left out.
-      var judgedMoras = moras.filter(function (m) { return m.status === 'hit' || m.status === 'miss'; });
+      // Every scored mora is hit or miss, so this is always the word's mora
+      // count: 2 of 3 right reads 2/3, never 2/2.
+      var judgedMoras = moras.filter(function (m) { return m.scored; });
       var moraHits = judgedMoras.filter(function (m) { return m.status === 'hit'; }).length;
       var anyVoice = frames.some(function (f) { return f.st !== null && f.status !== 'out'; });
       // Voice still present at the very end of the bar: the recording window
@@ -763,7 +793,7 @@
         el.classList.toggle('active', active);
         if (t >= m.end && live) {
           var status = live[i] && live[i].status;
-          el.classList.toggle('hit', status === 'hit');
+          el.classList.toggle('hit', status === 'hit' || status === 'given');
           el.classList.toggle('miss', status === 'miss');
           el.classList.add('past');
         }

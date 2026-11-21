@@ -193,9 +193,11 @@ dependency order, each an IIFE-scoped global:
     pure and tested; `createView` is browser-verified. `app.js` runs a take
     with it when `karaokeActive()`: coach on, `karaoke` setting on. The
     scorer judges each take on the reference's timeline (start-shifted live,
-    start+end aligned at the end, outlier hops dropped first); only the word
-    and the frame's first mora are scored, and every one of them counts,
-    reached or not. Read the karaoke spec's addendum before changing any of
+    start+end aligned at the end, outlier hops dropped first); only the word's
+    own morae are scored, every one of them counts (reached or not;
+    devoiced/っ morae are right when kept quiet), and the whole carrier frame
+    is always treated as correct -- on the server too (`_word_moras` in
+    templates.py, `n_word` in score.py), so heiban vs odaka is not judged. Read the karaoke spec's addendum before changing any of
     that -- each piece exists because a real-browser run failed without it.
 
 `data/words.json` entries carry `wordClass` (noun, verb-u, verb-ru,

@@ -232,18 +232,28 @@ frame, and all four were ungrammatical before:
 - 大きな and 小さな are prenominal (連体詞), and 「大きなです」 is not
   Japanese. They now get こと.
 
-### The carrier frame is drawn but not scored
+### The carrier frame is drawn, always correct, and never counted
 
 The target diagram, in coach mode, and the karaoke show the whole sentence's
-pitch, with kana under the diagram's dots. Only the word and the frame's
-first mora are judged. That mora is the only place heiban and odaka differ.
-The rest of the frame (the す of です, the と of こと) is faded and dashed, has
-no green or red, and never counts.
+pitch, with kana under the diagram's dots. **Only the word's own morae are
+scored.** The whole frame (です, こと) is always treated as correct: in the
+karaoke it shows green when its turn passes, it never turns red, and it
+never counts. On the server, the frame's first mora is still measured and
+reported in the evidence. But it is left out of the worst-step check that
+decides the verdict, and out of every note.
 
-### The score is over every scored mora
+This was decided on 2026-11-22, after a first version kept the frame's first
+mora scored. That mora is the only place heiban and odaka differ, so
+**neither the score nor the coach's verdict tells those two apart now**. The
+measured effect is in the last section.
+
+### The score is over every mora of the word
 
 Earlier, the score covered only syllables that had judged hops, so a take
-stopped after the first syllable read "100% (1/1)". Now:
+stopped after the first syllable read "100% (1/1)". Now the total is always
+the word's mora count, so たまご is out of 3. Two right reads 2/3, never 2/2.
+A devoiced mora or っ is one of the word's morae too, and counts as right when
+the learner keeps it quiet. Specifically:
 - Every scored mora with a pitch target gets a verdict.
 - A mora with too little voice is a miss.
 - The score is morae hit out of all of them.
@@ -299,3 +309,24 @@ rejected the alignment for both a correct and a wrong reading.
 In Chrome with the fake microphone, たまご scored 4/4 when correct and 3/4
 when flat, and the coach agreed both times. The README's step-by-step
 screenshots come from those runs.
+
+### Measured: what treating the frame as always correct costs
+
+On the live engine, 40 words were drawn from data/words.json, 10 per accent
+type, with 2–4 morae each. The engine's audio at every *other* accent was
+scored as the learner, against the reference at the word's real accent.
+Both rules ran on identical audio:
+
+| Rule | False alarms on correct audio | Wrong accents caught | heiban ↔ odaka | Other |
+|---|---|---|---|---|
+| Frame's first mora scored (branch `feat/karaoke`) | 1/40 | 91/122 (75%) | 5/20 | 86/102 |
+| Frame always correct (branch `feat/karaoke-word-scoring`) | 1/40 | 55/122 (45%) | 0/20 | 55/102 |
+
+The loss is not confined to heiban/odaka. VOICEVOX often realises a word's
+drop on the mora after it, a lag the coach design already documents. With
+that mora always correct, many nakadaka and atamadaka errors disappear too:
+たまご said flat scores 3/3. False alarms on the engine's own verbs barely
+move. With 〜こと they fell from 15/278 to 13/278, because they come from
+inside the word.
+
+To restore the old behaviour, check out `feat/karaoke`.

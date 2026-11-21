@@ -263,6 +263,19 @@ def _verdict_word(evidence: Evidence, accent_ok: bool, primary: str) -> str:
     return "close" if deviation <= 2 * MATCH_TOLERANCE_SEMITONES else "wrong"
 
 
+def _word_moras(evidence: Evidence) -> list:
+    """The learner's morae for the word itself, without the carrier frame.
+
+    The frame's first mora is measured (it is in `evidence.moras`), but it is
+    always treated as correct: no note, timing or devoicing complaint is ever
+    raised on it. See the matching comment in score.py.
+    """
+    return [
+        mora for mora, ref in zip(evidence.moras, evidence.reference)
+        if not ref.is_particle
+    ]
+
+
 def _accent_notes(evidence: Evidence) -> list[MoraNote]:
     """Per-mora pitch corrections, worst first.
 
@@ -271,7 +284,7 @@ def _accent_notes(evidence: Evidence) -> list[MoraNote]:
     see `render` for why that claim is not supportable from F0.
     """
     off = [
-        mora for mora in evidence.moras
+        mora for mora in _word_moras(evidence)
         if mora.step_deviation_semitones is not None
         and abs(mora.step_deviation_semitones) > MATCH_TOLERANCE_SEMITONES
     ]
@@ -300,7 +313,7 @@ def _accent_notes(evidence: Evidence) -> list[MoraNote]:
 def _devoicing_notes(evidence: Evidence) -> list[MoraNote]:
     """Morae where the reference devoices and the learner did not, or vice versa."""
     notes: list[MoraNote] = []
-    for mora, ref_mora in zip(evidence.moras, evidence.reference):
+    for mora, ref_mora in zip(_word_moras(evidence), evidence.reference):
         if not ref_mora.devoiced or mora.devoiced is None:
             continue
         if mora.devoiced:
@@ -318,7 +331,7 @@ def _devoicing_notes(evidence: Evidence) -> list[MoraNote]:
 
 def _timing_notes(evidence: Evidence) -> list[MoraNote]:
     notes: list[MoraNote] = []
-    for mora in evidence.moras:
+    for mora in _word_moras(evidence):
         if mora.duration_ratio is None:
             continue
         if mora.duration_ratio >= SLOW_MORA_RATIO:
@@ -369,7 +382,8 @@ def _karaoke_notes(evidence: Evidence) -> list[MoraNote]:
             advice="カーソルが最初の音に来たらすぐ話し始め、バーに合わせて言ってみましょう。",
         )]
 
-    last = evidence.moras[-1].index
+    words = _word_moras(evidence)
+    last = (words or evidence.moras)[-1].index
     if issue == "too_slow":
         return [MoraNote(
             index=last,
@@ -393,7 +407,7 @@ def _karaoke_summary_ja(evidence: Evidence) -> str:
     karaoke = evidence.karaoke
     assert karaoke is not None
     target = _TYPE_JA.get(evidence.target_accent_type, "")
-    score = f"{evidence.matched}/{evidence.total}拍一致"
+    score = f"語の{evidence.matched}/{evidence.total}拍一致"
     head = f"高さはお手本どおりです（{target}・{score}）。"
     issue = karaoke.issue
     if issue == "early":
@@ -411,7 +425,7 @@ def _karaoke_summary_en(evidence: Evidence) -> str:
     karaoke = evidence.karaoke
     assert karaoke is not None
     target = _TYPE_EN.get(evidence.target_accent_type, "")
-    score = f"{evidence.matched} of {evidence.total} morae matched"
+    score = f"{evidence.matched} of the word's {evidence.total} morae matched"
     head = f"Your pitch matches the model ({target}, {score}). "
     issue = karaoke.issue
     if issue == "early":
@@ -448,7 +462,7 @@ def _summary_ja(evidence: Evidence, accent_ok: bool, primary: str) -> str:
     the learner produced, which F0 cannot reliably tell us.
     """
     target = _TYPE_JA.get(evidence.target_accent_type, "")
-    score = f"{evidence.matched}/{evidence.total}拍一致"
+    score = f"語の{evidence.matched}/{evidence.total}拍一致"
 
     if accent_ok and primary == "none":
         return f"お手本とほぼ同じ高さで言えています（{target}・{score}）。"
@@ -470,7 +484,7 @@ def _summary_ja(evidence: Evidence, accent_ok: bool, primary: str) -> str:
 
 def _summary_en(evidence: Evidence, accent_ok: bool, primary: str) -> str:
     target = _TYPE_EN.get(evidence.target_accent_type, "")
-    score = f"{evidence.matched} of {evidence.total} morae matched"
+    score = f"{evidence.matched} of the word's {evidence.total} morae matched"
 
     if accent_ok and primary == "none":
         return f"Your pitch matches the model closely ({target}, {score})."
