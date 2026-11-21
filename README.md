@@ -58,20 +58,48 @@ run.
 data from the [Kanjium](https://github.com/mifunetoshiro/kanjium) project
 (via [kanji-data](https://github.com/bagustris/kanji-data) — see that
 repo's `CREDITS.md` for the licensing/attribution caveat). `data/words.json`
-— the flat `{word, reading, accentNum, pos}` list the app actually reads at
+— the flat `{word, reading, accentNum, pos, wordClass}` list the app actually reads at
 runtime — is generated from it by the one-time build script
 `tools/build-words.js` (re-run manually when source vocab changes, not part
 of the runtime app); see the design spec's "Data" section for the exact
 build steps.
 
-The `pos` field is added afterwards by `tools/annotate-pos.py`, which tags
-each entry as `verb` or `other` so the coach can pick a grammatical carrier
-sentence. It needs `pip install fugashi unidic-lite`, runs once, and its
-output is committed — neither the browser nor the server ever runs a tagger:
+`tools/annotate-pos.py` then adds two fields to every entry. It needs
+`pip install fugashi unidic-lite`, runs once, and its output is committed.
+Neither the browser nor the server ever runs a tagger.
 
 ```bash
 python tools/annotate-pos.py
 ```
+
+- **`wordClass`** is what the word is:
+
+  | wordClass | Meaning | Examples | Carrier sentence |
+  |---|---|---|---|
+  | `noun` | nouns, pronouns, counters, お〜さん | 肉, 私, 一つ | 肉**です** |
+  | `verb-u` | godan verbs | 書く, 違う | 書く**こと** |
+  | `verb-ru` | ichidan verbs, incl. passive/causative forms | 食べる, 含まれる | 食べる**こと** |
+  | `verb-irr` | する / 来る and compounds | 持って来る | 持って来る**こと** |
+  | `adj-i` | い-adjectives | 安い, 欲しい | 安い**です** |
+  | `adj-na` | な-adjectives | 静か, 安全 | 静か**です** |
+  | `adj-pre` | prenominal adjectives | 大きな, 小さな | 大きな**こと** |
+  | `adv` | adverbs and adverbial phrases | 少し, 先に | 少し**です** |
+  | `expr` | set expressions | 初めまして | 初めまして**です** |
+
+- **`pos`** is the key the server uses to pick the carrier sentence: `verb`,
+  `prenominal` or `other`. It is derived from `wordClass`, so never edit it
+  by hand.
+
+**Adding words.** Add entries with `word`, `reading` and `accentNum`, then
+re-run `python tools/annotate-pos.py`. Check what it printed for your words.
+The tagger reads the kanji, so if it gets one wrong, add the word to
+`OVERRIDES` in that script with the right class and a one-line reason,
+rather than editing the JSON. `server/tests/test_accent.py` and
+`js/__tests__/coach-test.js` fail if any entry lacks a valid `wordClass` or
+its `pos` disagrees with it.
+
+`expr` entries still get です, which is not natural for every expression
+(初めましてです). There are only two, and a better frame for them is open.
 
 ## The coach (optional)
 
@@ -81,11 +109,110 @@ slots, and cannot guarantee the reference voice is saying the accent you are
 being scored against. The coach fixes all three, and is entirely optional:
 with no server reachable, the app behaves exactly as it always has.
 
+### Karaoke mode and speech rate
+
+With the coach on, Record becomes a guided take. After a short count-in, the
+sentence's hiragana lights up mora by mora at the model's own pace. Your
+live pitch is drawn over the model's pitch bars, and each moment turns green
+or red as you speak. A time bar runs from just before the model starts to
+just after it ends, and the take stops by itself. The coach then scores it
+as usual and adds whether you started early or late, or spoke too slowly or
+too fast. Turn it off in Settings to record freely.
+
+The speech-rate setting (0.75×–1.2×) slows down or speeds up the model
+voice, and every timing tolerance scales with it. See
+`docs/superpowers/specs/2026-11-22-onchou-karaoke-design.md`.
+
+### Using the karaoke, step by step
+
+The screenshots below are from the real coach and VOICEVOX engine. The
+"learner" was the engine's own voice saying 卵 (たまご, nakadaka), fed in as
+the microphone. [Step 6](#6-a-mistake) shows the same word said with the
+wrong, flat accent.
+
+#### 1. Start the engine and the server
+
+With Docker, `docker compose up app` runs everything (see
+[Running it](#running-it)). To run the server directly instead, start only
+the engine in Docker:
+
+```bash
+docker run -d -p 127.0.0.1:50121:50121 voicevox/voicevox_nemo_engine:cpu-latest
+VOICEVOX_URL=http://127.0.0.1:50121 ENABLE_JUDGE=0   python -m uvicorn server.app:app --host 127.0.0.1 --port 7860
+```
+
+`ffmpeg` must be on `PATH`, because browsers record WebM, which the server
+cannot read without it (Windows: `winget install Gyan.FFmpeg`).
+`ENABLE_JUDGE=0` skips the language model and uses the built-in feedback
+templates, which is faster to start.
+
+Open `http://localhost:7860/`. Use `localhost`, not `127.0.0.1` or a LAN
+address: browsers only allow the microphone on `localhost` or HTTPS.
+
+#### 2. Turn on the coach
+
+Open Settings (☰, top left) and turn on **発音コーチ (coach)**. It is off by
+default because it sends your recording to the server.
+**カラオケモード (karaoke)** is on by default and appears once the coach is
+reachable. **話す速さ (speech rate)** slows the model down for practice, and
+the karaoke's timing tolerances widen with it.
+
+<img src="img/01-settings.png" alt="Settings panel with the coach, karaoke and speech-rate settings" width="320">
+
+#### 3. Listen to the model
+
+The target diagram shows the whole sentence you will say, with its kana. The
+solid dots are the word, and the hollow dot is the syllable after it. Both
+are scored, because that syllable is what tells heiban from odaka. The faded
+dashed part, here the す of です, is drawn so you can see the whole
+sentence's pitch, but it is never scored. Press **▶ Play** to hear the
+model.
+
+<img src="img/02-word-card.png" alt="Word card for 卵 with the target diagram たまごです" width="320">
+
+#### 4. Record and read along
+
+Press **Record**, or Space. A 3-2-1 count-in appears over the karaoke panel,
+then the cursor starts moving.
+
+<img src="img/03-countin.png" alt="Karaoke panel during the count-in" width="400">
+
+Read the hiragana as each one lights up. The grey bars are the model's pitch
+for each syllable, each as tall as the allowed tolerance. As you speak, your
+pitch is drawn as dots, and the bar fills **green** where you are on target
+and **red** where you are not. What is judged is the *step* from one
+syllable to the next, so your voice range does not matter. The striped ends
+of the time bar are the tolerance before and after the model's speech, and
+the take stops by itself at the end.
+
+<img src="img/04-live.png" alt="Karaoke panel mid-sentence, bars filling green" width="400">
+
+#### 5. Read the result
+
+The karaoke line gives the share of scored syllables you hit, and your
+timing. Every scored syllable counts, including any you never reached. Below
+it, the coach gives the detailed verdict, measured against the model after
+lining your recording up with it. **⇄ Compare** plays the model and then
+your take.
+
+<img src="img/05-result.png" alt="Result: 100%, 4 of 4 morae, with the coach's verdict" width="320">
+
+#### 6. A mistake
+
+The same word said flat (heiban) instead of with its drop after ま. The drop
+into で is missing, so で turns red on its bar and in the lyric line, the
+karaoke reads 3 of 4, and the coach says the pitch stayed level where the
+model falls.
+
+<img src="img/06-mistake.png" alt="Result for a flat reading: で red, 3 of 4 morae" width="320">
+
 ### What it adds
 
 - **Practice in sentences, not bare words.** Each word is elicited inside a
-  carrier frame chosen by its part of speech: 肉 is practised as `にくです`,
-  食べる as `食べるから`, since `食べるです` is not Japanese. The word plus the
+  carrier frame chosen by its word class (`wordClass` in `data/words.json`:
+  noun, verb-u, verb-ru, verb-irr, adj-i, adj-na, adj-pre, adv, expr). 肉 is
+  practised as `にくです`, 食べる as `食べること` and 大きな as `大きなこと`,
+  since `食べるです` and `大きなです` are not Japanese. The word plus the
   following mora is scored; the rest is spoken so the prosody is natural.
   That mora is what separates heiban from odaka, and what gives an accent
   whose drop lands on a devoiced mora somewhere to fall.
@@ -197,6 +324,12 @@ credit. Crediting it is a licence condition, not a courtesy.
 Pitch-accent data comes from [Kanjium](https://github.com/mifunetoshiro/kanjium)
 (see above for the attribution caveat). The feedback model is Qwen3-1.7B,
 Apache-2.0. The VOICEVOX engine is LGPL-3.0 dual-licensed.
+
+Real-time pitch in the karaoke mode uses [aubio](https://aubio.org/)
+(GPL-3.0-or-later) through the [aubiojs](https://github.com/qiuxiang/aubiojs)
+WebAssembly build (MIT), vendored in `third-party/aubiojs/`. Read its
+`NOTICE.md` before distributing: removing that folder is supported and falls
+back to onchou's own pitch estimator.
 
 ## Privacy
 

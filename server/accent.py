@@ -97,27 +97,39 @@ def accent_type(accent_num: int, n_moras: int) -> AccentType:
 #    carries no pitch at all. A voiced mora after the word gives the fall
 #    somewhere to land.
 #
-# The frame is chosen by part of speech, which `tools/annotate-pos.py` writes
-# into data/words.json. Two frames, because two is all the grammar needs:
+# The frame is chosen by the `pos` key `tools/annotate-pos.py` derives from
+# each word's `wordClass` in data/words.json:
 #
-#   nouns, adjectives, adverbs, suffixes  ->  です   (肉です, 厳しいです)
-#   dictionary-form verbs                 ->  から   (食べるから)
+#   nouns, い/な-adjectives, adverbs   other       ->  です   (肉です, 静かです)
+#   dictionary-form verbs (u/ru/irr)   verb        ->  こと   (食べること)
+#   prenominal adjectives (連体詞)      prenominal  ->  こと   (大きなこと)
 #
-# 〜です after a dictionary-form verb is simply not Japanese, which is why
-# verbs need their own. から was chosen over the alternatives by measurement
-# against the engine:
+# 〜です after a dictionary-form verb, or after 大きな, is not Japanese, which
+# is why those need their own frame.
 #
-# - 〜んです and 〜こと/〜とき split into a second accent phrase. The mora
-#   after the word then belongs to a different phrase, its pitch is reset,
-#   and it says nothing about the word's accent -- destroying the one thing
-#   the frame exists to provide.
-# - 〜ので stays in one phrase but separates heiban from odaka by only
-#   0.3 semitones, which is nothing.
-# - 〜よ works (2.2 st) but is a single mora, so the scored mora would sit
-#   utterance-final where the voice trails off and goes creaky.
-# - 〜から stays in one phrase, separates by 1.0-1.5 st (the same range です
-#   manages for nouns), and leaves ら as trailing context.
-FRAMES = {"verb": "から", "other": "です"}
+# Verbs used 〜から until 2026-11-22. こと was first rejected because the
+# engine's own analysis puts it in a second accent phrase, which would reset
+# the pitch of the very mora the frame exists to measure. But
+# `_merge_accent_phrases` in agents/reference.py collapses the query into one
+# phrase before the accent is imposed, so the split never reaches the audio.
+# Remeasured on the live engine:
+#
+#   frame   heiban/odaka separation        false pitch errors on the engine's
+#           (16 verbs, scored mora)        OWN audio, all 278 verbs, 1.0x / 0.75x
+#   から    median 2.12 st (0.63-2.88)     6 (2.2%) / 7 (2.5%)
+#   こと    median 1.77 st (0.49-2.56)     15 (5.4%) / 14 (5.0%)
+#
+# So こと is NOT free: it gives up ~17% of the separation on the hardest pair
+# and roughly doubles the false "accent misplaced" verdicts a perfect
+# imitation receives. It was chosen anyway, on 2026-11-22, for a frame that
+# sounds like real speech (〜することが好き) rather than a clause cut off
+# mid-reason. To go back, change "verb" to "から" here and in js/coach.js's
+# FRAMES (the coach-test cross-check keeps the two in step).
+#
+# Rejected for every class, by the same measurement: 〜ので separates heiban
+# from odaka by only 0.3 st, and 〜よ is a single mora, so the scored mora sits
+# utterance-final where the voice trails off and goes creaky.
+FRAMES = {"verb": "こと", "prenominal": "こと", "other": "です"}
 DEFAULT_POS = "other"
 
 

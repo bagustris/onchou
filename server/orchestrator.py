@@ -48,10 +48,11 @@ class Orchestrator:
         self._judge_semaphore = asyncio.Semaphore(1)
 
     async def reference_for(
-        self, reading: str, accent_num: int, style_id: int, pos: str | None = None
+        self, reading: str, accent_num: int, style_id: int, pos: str | None = None,
+        speed: float = 1.0,
     ) -> ReferenceResult:
         async with self._semaphore:
-            return await self._reference.build(reading, accent_num, style_id, pos)
+            return await self._reference.build(reading, accent_num, style_id, pos, speed)
 
     async def attempt(
         self,
@@ -62,13 +63,19 @@ class Orchestrator:
         style_id: int,
         audio: bytes,
         pos: str | None = None,
+        speed: float = 1.0,
+        karaoke: tuple[float, float] | None = None,
     ) -> AttemptResponse:
-        """Full pipeline for one recorded or uploaded attempt."""
+        """Full pipeline for one recorded or uploaded attempt.
+
+        `karaoke` is (lead_in_s, tolerance_s) when the recording was made
+        against the karaoke time bar.
+        """
         async with self._semaphore:
             # The reference is usually a cache hit and the learner's audio
             # always needs decoding, so these genuinely overlap on a cold word.
             reference_task = asyncio.create_task(
-                self._reference.build(reading, accent_num, style_id, pos)
+                self._reference.build(reading, accent_num, style_id, pos, speed)
             )
             learner_task = asyncio.create_task(
                 asyncio.to_thread(_analyse_learner, audio, self._config.max_audio_seconds)
@@ -109,6 +116,7 @@ class Orchestrator:
                 learner=learner_features,
                 alignment=alignment,
                 asr=asr_result,
+                karaoke=karaoke,
             )
 
         # The judge runs outside the semaphore: it is the slowest stage and

@@ -55,6 +55,7 @@ class StubEngine:
         self.audio_query_text: str | None = None
         self.sent_accent: int | None = None
         self.sent_phrase_count: int | None = None
+        self.sent_speed: float | None = None
 
     async def ensure_ready(self) -> None:
         return None
@@ -101,6 +102,7 @@ class StubEngine:
         return accent_phrases
 
     async def synthesis(self, query: dict, style_id: int) -> bytes:
+        self.sent_speed = query["speedScale"]
         moras = [m for p in query["accent_phrases"] for m in p["moras"]]
         spec = [(m["vowel"].lower() if m["vowel"] in "AIUEO" else m["vowel"], "H") for m in moras]
         spec = [(v if v in synth.FORMANTS else "a", level) for v, level in spec]
@@ -199,6 +201,47 @@ def test_mora_boundaries_account_for_the_leading_silence() -> None:
     # Contiguous and forward-ordered.
     for previous, current in zip(moras, moras[1:]):
         assert abs(current.start_s - previous.end_s) < 1e-6
+
+
+def test_speed_scales_every_boundary_and_the_engine_query() -> None:
+    """The query's lengths are unscaled; the rendered audio is divided by speed.
+
+    VOICEVOX applies speedScale to the pre/post silence as well as to every
+    phoneme, so a reference that only rescaled the morae would still place
+    each boundary wrong at any speed but 1.0.
+    """
+    base_engine, slow_engine = StubEngine(), StubEngine()
+    base = asyncio.run(_agent(base_engine, _tmpdir("sp1")).build("ねこ", 1, 0)).reference
+    slow = asyncio.run(
+        _agent(slow_engine, _tmpdir("sp2")).build("ねこ", 1, 0, speed=0.75)
+    ).reference
+
+    assert base_engine.sent_speed == 1.0, base_engine.sent_speed
+    assert slow_engine.sent_speed == 0.75, slow_engine.sent_speed
+    assert slow.speed == 0.75 and base.speed == 1.0
+    assert len(slow.moras) == len(base.moras)
+    for fast_mora, slow_mora in zip(base.moras, slow.moras):
+        for field in ("start_s", "vowel_start_s", "end_s"):
+            want = getattr(fast_mora, field) / 0.75
+            assert abs(getattr(slow_mora, field) - want) < 1e-9, (field, slow_mora)
+    assert abs(slow.duration_s - base.duration_s / 0.75) < 1e-9
+
+
+def test_speed_is_part_of_the_cache_key() -> None:
+    agent = _agent(StubEngine(), _tmpdir("speedkey"))
+    keys = {agent.cache_key("ねこ", 1, 0, "frame", s) for s in (0.75, 0.9, 1.0, 1.2)}
+    assert len(keys) == 4, "each speed must be its own cache entry"
+    # Formatting must be stable so equal speeds can never split the cache.
+    assert agent.cache_key("ねこ", 1, 0, "frame", 1) == agent.cache_key("ねこ", 1, 0, "frame", 1.0)
+
+    tmp = _tmpdir("speedcache")
+    engine = StubEngine()
+    cached = _agent(engine, tmp)
+    asyncio.run(cached.build("ねこ", 1, 0, speed=1.0))
+    engine.audio_query_text = None
+    result = asyncio.run(cached.build("ねこ", 1, 0, speed=0.75))
+    assert engine.audio_query_text is not None, "a new speed must not hit the old entry"
+    assert result.reference.speed == 0.75
 
 
 def test_devoiced_vowel_is_carried_through() -> None:

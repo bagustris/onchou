@@ -62,6 +62,9 @@ class Reference(BaseModel):
     )
     moras: list[ReferenceMora]
     duration_s: float
+    # The speedScale this audio was rendered at. All timings above already
+    # include it, so consumers never need to rescale.
+    speed: float = 1.0
     # True when any mora needed an approximate phone3 spelling (loanword
     # onsets); surfaced so the ASR comparison can discount those morae.
     approximated: bool = False
@@ -138,6 +141,32 @@ class AsrResult(BaseModel):
     )
 
 
+class KaraokeTiming(BaseModel):
+    """How the learner's timing compared with the karaoke time bar.
+
+    The browser records a fixed window and cues the reference speech to start
+    `lead_in_s` into it; this says whether the learner actually spoke there.
+    """
+
+    lead_in_s: float = Field(description="Where in the recording the reference speech was cued")
+    tolerance_s: float = Field(
+        description="Allowed slack either side, already scaled for speed by the client"
+    )
+    expected_onset_s: float = Field(description="Equal to lead_in_s")
+    expected_end_s: float = Field(description="lead_in_s plus the reference speech span")
+    onset_offset_s: float = Field(
+        description="Learner speech start minus expected_onset_s (negative = early)"
+    )
+    end_offset_s: float = Field(description="Learner speech end minus expected_end_s")
+    tempo_ratio: float | None = Field(
+        description="Learner speech span over reference speech span; None if undefined"
+    )
+    ran_past_end: bool = Field(
+        description="Speech was still going when the recording window closed"
+    )
+    issue: Literal["none", "early", "late", "too_slow", "too_fast", "cut_off"]
+
+
 class Evidence(BaseModel):
     """Everything the judge is allowed to reason from."""
 
@@ -182,6 +211,8 @@ class Evidence(BaseModel):
         description="Which mora that was, or None when every mora is within tolerance",
     )
     asr: AsrResult | None = None
+    # Only present for karaoke attempts; everything else behaves as before.
+    karaoke: KaraokeTiming | None = None
 
 
 class MoraNote(BaseModel):

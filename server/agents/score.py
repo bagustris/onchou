@@ -23,7 +23,7 @@ from __future__ import annotations
 import numpy as np
 
 from ..accent import accent_type, mora_count
-from ..models import Alignment, AsrResult, Evidence, LearnerMora, Reference
+from ..models import Alignment, AsrResult, Evidence, KaraokeTiming, LearnerMora, Reference
 from .align import AlignmentResult
 from .analyze import FRAME_S, Features
 
@@ -55,6 +55,11 @@ MIN_VOICED_FRAMES = 3
 DEVOICED_MAX_VOICED_RATIO = 0.30
 DEVOICED_MAX_PERIODICITY = 0.55
 
+# Speech this close to the end of the recording is treated as still going when
+# the window closed. The -40 dB trim stops a frame or two short of the true
+# last sample, so an exact comparison would never fire.
+KARAOKE_CUT_OFF_MARGIN_S = 0.06
+
 
 def score(
     *,
@@ -63,8 +68,13 @@ def score(
     learner: Features,
     alignment: AlignmentResult,
     asr: AsrResult | None = None,
+    karaoke: tuple[float, float] | None = None,
 ) -> Evidence:
-    """Build the evidence bundle for one attempt."""
+    """Build the evidence bundle for one attempt.
+
+    `karaoke` is (lead_in_s, tolerance_s) when the recording was made against
+    the karaoke time bar; None leaves the evidence exactly as it was.
+    """
     boundaries = alignment.boundaries
     # Only the word and the mora right after it are judged. The rest of the
     # carrier frame is aligned and measured -- its audio is what makes the
@@ -177,11 +187,68 @@ def score(
             method="dtw" if alignment.method == "dtw" else "linear",
         ),
         asr=asr,
+        karaoke=(
+            None if karaoke is None
+            else karaoke_timing(reference, learner, karaoke[0], karaoke[1])
+        ),
         matched=matched,
         total=len(moras),
         unclear=unclear,
         max_deviation_semitones=_round(max_deviation),
         worst_mora_index=worst_index,
+    )
+
+
+def karaoke_timing(
+    reference: Reference, learner: Features, lead_in_s: float, tolerance_s: float
+) -> KaraokeTiming:
+    """Compare when and for how long the learner spoke with the time bar.
+
+    The span is the whole carrier sentence, because that is what the bar
+    shows -- not just the scored word. Learner bounds are the -40 dB trim
+    limits on the recording's own timeline, the same clock the lead-in is
+    measured on.
+    """
+    ref_span = max(0.0, reference.moras[-1].end_s - reference.moras[0].start_s)
+    learner_span = max(0.0, learner.end_s - learner.start_s)
+
+    expected_onset = lead_in_s
+    expected_end = lead_in_s + ref_span
+    onset_offset = learner.start_s - expected_onset
+    end_offset = learner.end_s - expected_end
+    ran_past_end = learner.end_s >= learner.duration_s - KARAOKE_CUT_OFF_MARGIN_S
+
+    # First match wins, and the onset goes first because it is usually the
+    # cause: a start later than the tolerance necessarily runs past the end of
+    # the bar, so checking the cut-off first reported the symptom ("ran past
+    # the end") instead of what to fix ("start sooner"). A cut-off recording
+    # has an unknowable true end, so it still outranks anything that reads
+    # the end. js/karaoke.js classifies its live frames in the same order.
+    if onset_offset < -tolerance_s:
+        issue = "early"
+    elif onset_offset > tolerance_s:
+        issue = "late"
+    elif ran_past_end:
+        issue = "cut_off"
+    elif end_offset > tolerance_s:
+        issue = "too_slow"
+    elif end_offset < -tolerance_s:
+        issue = "too_fast"
+    else:
+        issue = "none"
+
+    return KaraokeTiming(
+        lead_in_s=lead_in_s,
+        tolerance_s=tolerance_s,
+        expected_onset_s=round(expected_onset, 3),
+        expected_end_s=round(expected_end, 3),
+        onset_offset_s=round(onset_offset, 3),
+        end_offset_s=round(end_offset, 3),
+        tempo_ratio=(
+            round(learner_span / ref_span, 3) if ref_span > 0 and learner_span > 0 else None
+        ),
+        ran_past_end=bool(ran_past_end),
+        issue=issue,
     )
 
 

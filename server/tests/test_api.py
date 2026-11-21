@@ -61,9 +61,18 @@ class _StubOrchestrator:
 
     last_style: int | None = None
 
-    async def reference_for(self, reading, accent_num, style_id, pos=None):
+    last_speed: float | None = None
+
+    async def reference_for(self, reading, accent_num, style_id, pos=None, speed=1.0):
         _StubOrchestrator.last_style = style_id
+        _StubOrchestrator.last_speed = speed
         raise RuntimeError("synthesis not attempted in this test")
+
+    last_attempt: dict | None = None
+
+    async def attempt(self, **kwargs):
+        _StubOrchestrator.last_attempt = kwargs
+        raise RuntimeError("scoring not attempted in this test")
 
 
 def _skip(reason: str) -> None:
@@ -167,6 +176,82 @@ def test_oversized_upload_is_refused() -> None:
         data={"word": "猫", "reading": "ねこ", "accentNum": "1"},
     )
     assert response.status_code == 422, response.status_code
+
+
+def test_speed_must_be_sane_and_is_snapped() -> None:
+    try:
+        client, _ = _client()
+    except Exception as exc:  # noqa: BLE001
+        return _skip(f"test client unavailable ({exc})")
+
+    for speed in ["0.1", "0.49", "2.5", "100", "nan", "inf", "-1", "fast"]:
+        for path in ("/api/reference", "/api/reference/detail"):
+            response = client.get(
+                path, params={"reading": "ねこ", "accentNum": 1, "speed": speed}
+            )
+            assert response.status_code == 422, (path, speed, response.status_code)
+
+    # Reaches the orchestrator snapped to the nearest 0.05, which keeps the
+    # disk cache's key space bounded.
+    for sent, want in (("0.77", 0.75), ("1.0", 1.0), ("1.18", 1.2), ("0.5", 0.5)):
+        _StubOrchestrator.last_speed = None
+        client.get(
+            "/api/reference", params={"reading": "ねこ", "accentNum": 1, "speed": sent}
+        )
+        assert _StubOrchestrator.last_speed == want, (sent, _StubOrchestrator.last_speed)
+
+    # Omitted means normal speed.
+    _StubOrchestrator.last_speed = None
+    client.get("/api/reference", params={"reading": "ねこ", "accentNum": 1})
+    assert _StubOrchestrator.last_speed == 1.0
+
+    # The attempt endpoint validates it too.
+    response = client.post(
+        "/api/attempt",
+        files={"audio": ("a.wav", io.BytesIO(b"x"), "audio/wav")},
+        data={"word": "猫", "reading": "ねこ", "accentNum": "1", "speed": "9"},
+    )
+    assert response.status_code == 422, response.status_code
+
+
+def test_karaoke_context_is_all_or_nothing_and_bounded() -> None:
+    try:
+        client, _ = _client()
+    except Exception as exc:  # noqa: BLE001
+        return _skip(f"test client unavailable ({exc})")
+
+    def post(**extra):
+        return client.post(
+            "/api/attempt",
+            files={"audio": ("a.wav", io.BytesIO(b"x"), "audio/wav")},
+            data={"word": "猫", "reading": "ねこ", "accentNum": "1", **extra},
+        )
+
+    # One without the other.
+    assert post(karaokeLeadInS="1.5").status_code == 422
+    assert post(karaokeToleranceS="0.5").status_code == 422
+
+    bad = [
+        {"karaokeLeadInS": "-0.1", "karaokeToleranceS": "0.5"},
+        {"karaokeLeadInS": "10.5", "karaokeToleranceS": "0.5"},
+        {"karaokeLeadInS": "1.5", "karaokeToleranceS": "0"},
+        {"karaokeLeadInS": "1.5", "karaokeToleranceS": "3.5"},
+        {"karaokeLeadInS": "nan", "karaokeToleranceS": "0.5"},
+        {"karaokeLeadInS": "1.5", "karaokeToleranceS": "inf"},
+    ]
+    for fields in bad:
+        response = post(**fields)
+        assert response.status_code == 422, (fields, response.status_code)
+
+    # A valid pair gets through validation and reaches the pipeline intact.
+    _StubOrchestrator.last_attempt = None
+    post(karaokeLeadInS="1.5", karaokeToleranceS="0.5", speed="0.77")
+    got = _StubOrchestrator.last_attempt
+    assert got is not None and got["karaoke"] == (1.5, 0.5), got
+    assert got["speed"] == 0.75, got
+    _StubOrchestrator.last_attempt = None
+    post()
+    assert _StubOrchestrator.last_attempt["karaoke"] is None
 
 
 def _main() -> int:

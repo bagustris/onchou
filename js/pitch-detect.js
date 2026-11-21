@@ -60,6 +60,10 @@
 
   var state = null; // set while a recording is in progress; null otherwise
 
+  function nowMs() {
+    return typeof performance !== 'undefined' ? performance.now() : Date.now();
+  }
+
   // Candidate containers for the playback tap, best-first. The F0 analysis
   // never touches this recording -- it exists only so the learner can hear
   // their own attempt back -- so any container the browser will actually
@@ -261,6 +265,14 @@
     // 'already-recording' until (or unless) getUserMedia resolved.
     var slot = state;
 
+    // Both paths keep the browser's default processing (noise suppression,
+    // echo cancellation, gain control). Turning it off for the karaoke was
+    // tried: the live tracker liked it, but the same stream is what the
+    // MediaRecorder sends to the coach, and without noise suppression the
+    // quiet tail after the speech survived the server's -40 dB trim, made the
+    // take look 1.3x longer than the reference, and got its alignment
+    // rejected. The karaoke handles onset glitches itself instead (see
+    // OUTLIER_ST in js/karaoke.js).
     return root.navigator.mediaDevices.getUserMedia({ audio: true }).then(
       function (stream) {
         var AudioCtx = root.AudioContext || root.webkitAudioContext;
@@ -284,6 +296,7 @@
         var audioChunks = [];
         var recorder = null;
         var audioDelivered = false;
+        var recorderStartedAt = null;
 
         function deliverAudio(blob) {
           if (!onAudio || audioDelivered) return;
@@ -311,24 +324,138 @@
             // never coming.
             recorder.onerror = function () { deliverAudio(null); };
             recorder.start();
+            recorderStartedAt = nowMs();
           } catch (e) {
             recorder = null;
           }
         }
-        var startTime = (typeof performance !== 'undefined' ? performance.now() : Date.now());
+        var startTime = nowMs();
         var intervalId = null;
         var stopTimeoutId = null;
         var stopped = false;
+
+        // Optional streaming path, used by the karaoke mode (see
+        // js/live-pitch.js). `opts.tracker(sampleRate)` returns an object
+        // whose push(samples) yields {tMs, hz} frames; when one is given the
+        // capture switches from polling the AnalyserNode to a sample tap, so
+        // every sample is analysed exactly once and frame times come from the
+        // sample clock. Without it, nothing below changes.
+        var trackerFactory = typeof opts.tracker === 'function' ? opts.tracker : null;
+        var onFrame = typeof opts.onFrame === 'function' ? opts.onFrame : null;
+        var maxDurationMs = (typeof opts.maxDurationMs === 'number' && opts.maxDurationMs > 0)
+          ? opts.maxDurationMs : MAX_DURATION_MS;
+        var tapNode = null;
+        var tapSink = null;
+        // Which clock frame times are on: 'wall' (performance.now() from
+        // startTime, the polling path) or 'audio' (ctx.currentTime from the
+        // moment the tap connected). elapsedMs() reads the same clock the
+        // frames use, so a caller animating a cursor stays in step with them.
+        var clock = 'wall';
+        var clockZeroCtx = 0;
+        var clockZeroAt = startTime;
+
+        function emit(frame) {
+          trace.push(frame);
+          if (onFrame) {
+            // A throwing caller must not kill the capture loop mid-take.
+            try { onFrame(frame); } catch (e) { /* ignore */ }
+          }
+        }
 
         function captureFrame() {
           if (stopped) return;
           analyser.getFloatTimeDomainData(timeDomainBuf);
           var hz = estimatePitch(timeDomainBuf, ctx.sampleRate);
-          var tMs = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - startTime;
-          trace.push({ tMs: tMs, hz: hz });
+          var tMs = nowMs() - startTime;
+          emit({ tMs: tMs, hz: hz });
         }
 
-        intervalId = setInterval(captureFrame, HOP_MS);
+        function startPolling() {
+          if (intervalId === null && !stopped) intervalId = setInterval(captureFrame, HOP_MS);
+        }
+
+        // Connects the sample tap. Resolves once samples are flowing (or the
+        // polling fallback has been started instead); never rejects, because
+        // any failure here has a working answer -- the old path.
+        function startTap() {
+          var tracker = null;
+          try { tracker = trackerFactory(ctx.sampleRate); } catch (e) { tracker = null; }
+          if (!tracker || typeof tracker.push !== 'function') {
+            startPolling();
+            return Promise.resolve();
+          }
+
+          function consume(samples) {
+            if (stopped) return;
+            var frames = tracker.push(samples);
+            for (var i = 0; i < frames.length; i++) emit({ tMs: frames[i].tMs, hz: frames[i].hz });
+          }
+
+          // Chrome only pulls audio through nodes that reach the destination,
+          // so the tap is connected onward -- through a muted gain, or the
+          // learner would hear their own microphone.
+          tapSink = ctx.createGain();
+          tapSink.gain.value = 0;
+          tapSink.connect(ctx.destination);
+
+          function goLive(node) {
+            tapNode = node;
+            clock = 'audio';
+            clockZeroCtx = ctx.currentTime;
+            clockZeroAt = nowMs();
+          }
+
+          function viaScriptProcessor() {
+            if (stopped) return Promise.resolve();
+            if (typeof ctx.createScriptProcessor !== 'function') return Promise.reject(new Error('no tap'));
+            // Deprecated, but the only sample-exact tap on browsers without
+            // AudioWorklet, and still universally implemented.
+            var node = ctx.createScriptProcessor(1024, 1, 1);
+            node.onaudioprocess = function (e) {
+              consume(new Float32Array(e.inputBuffer.getChannelData(0)));
+            };
+            source.connect(node);
+            node.connect(tapSink);
+            goLive(node);
+            return Promise.resolve();
+          }
+
+          var worklet = (ctx.audioWorklet && typeof root.AudioWorkletNode === 'function')
+            ? ctx.audioWorklet.addModule('js/pcm-tap-worklet.js').then(function () {
+              if (stopped) return;
+              var node = new root.AudioWorkletNode(ctx, 'onchou-pcm-tap', {
+                numberOfInputs: 1,
+                numberOfOutputs: 1,
+                channelCount: 1,
+                channelCountMode: 'explicit',
+              });
+              node.port.onmessage = function (e) { consume(e.data); };
+              source.connect(node);
+              node.connect(tapSink);
+              goLive(node);
+            })
+            : Promise.reject(new Error('no AudioWorklet'));
+
+          return worklet
+            .catch(viaScriptProcessor)
+            .catch(function () { startPolling(); });
+        }
+
+        function elapsedMs() {
+          if (clock === 'audio') return Math.max(0, (ctx.currentTime - clockZeroCtx) * 1000);
+          return nowMs() - startTime;
+        }
+
+        // How much audio the MediaRecorder had already captured when frame
+        // time zero began. The karaoke tells the server where in the
+        // *recording* speech was cued, and the recording starts a little
+        // before the tap does (addModule is asynchronous).
+        function recordingOffsetMs() {
+          if (recorderStartedAt === null) return 0;
+          return Math.max(0, clockZeroAt - recorderStartedAt);
+        }
+
+        if (!trackerFactory) startPolling();
         stopTimeoutId = setTimeout(function () {
           // Auto-stop at MAX_DURATION_MS -- a normal path, not an error: the
           // spec's UI flow treats hitting the max duration the same as the
@@ -353,7 +480,7 @@
           teardown();
           state = null;
           if (typeof opts.onAutoStop === 'function') opts.onAutoStop(trace.slice());
-        }, MAX_DURATION_MS);
+        }, maxDurationMs);
 
         function teardown() {
           if (stopped) return;
@@ -376,6 +503,12 @@
             deliverAudio(null);
           }
           stream.getTracks().forEach(function (track) { track.stop(); });
+          if (tapNode) {
+            try { tapNode.disconnect(); } catch (e) { /* ignore */ }
+            if (tapNode.port) tapNode.port.onmessage = null;
+            tapNode.onaudioprocess = null;
+          }
+          if (tapSink) { try { tapSink.disconnect(); } catch (e) { /* ignore */ } }
           try { source.disconnect(); } catch (e) { /* ignore */ }
           try { ctx.close(); } catch (e) { /* ignore */ }
         }
@@ -406,6 +539,8 @@
             teardown: teardown,
             isStopped: function () { return stopped; },
             onAutoStop: typeof opts.onAutoStop === 'function' ? opts.onAutoStop : null,
+            elapsedMs: elapsedMs,
+            recordingOffsetMs: recordingOffsetMs,
           };
           return true;
         }
@@ -418,7 +553,7 @@
         // "frame capture has begun".
         if (ctx.state === 'suspended') {
           return ctx.resume().then(
-            function () { return begin(); },
+            function () { return (trackerFactory ? startTap() : Promise.resolve()).then(begin); },
             function (err) {
               // Release the reserved slot -- otherwise a rejected resume()
               // would leave `state` wedged as the {pending: true} placeholder
@@ -431,6 +566,7 @@
             }
           );
         }
+        if (trackerFactory) return startTap().then(begin);
         return begin();
       },
       function (err) {
@@ -447,6 +583,18 @@
         return Promise.reject({ type: 'unknown', message: (err && err.message) || 'Could not start recording.' });
       }
     );
+  }
+
+  // Milliseconds since frame time zero of the live recording, on the same
+  // clock its frames are stamped with; null when nothing is recording. Lets
+  // the karaoke drive its cursor from the audio clock instead of from a
+  // second, drifting timer of its own.
+  function elapsedMs() {
+    return state && typeof state.elapsedMs === 'function' ? state.elapsedMs() : null;
+  }
+
+  function recordingOffsetMs() {
+    return state && typeof state.recordingOffsetMs === 'function' ? state.recordingOffsetMs() : 0;
   }
 
   function stopRecording() {
@@ -479,6 +627,8 @@
     playbackSupported: playbackSupported,
     startRecording: startRecording,
     stopRecording: stopRecording,
+    elapsedMs: elapsedMs,
+    recordingOffsetMs: recordingOffsetMs,
     // Exposed for testing the pure estimator against synthetic signals.
     _estimatePitch: estimatePitch,
     _FRAME_SIZE: FRAME_SIZE,

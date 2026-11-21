@@ -57,6 +57,28 @@
       </div>
     </div>
 
+    <!-- Karaoke mode and speech rate, both coach-only: the karaoke paces its
+         lyric line and pitch bars from the VOICEVOX reference's per-mora
+         timing, and the rate is VOICEVOX's speedScale. Revealed together
+         with the coach toggle by js/app.js. -->
+    <div id="setting-karaoke-row" class="settings-row" hidden>
+      <span class="settings-row-label" id="setting-karaoke-label">カラオケモード<span>Read the hiragana along a moving bar, with live pitch</span></span>
+      <label class="switch">
+        <input type="checkbox" id="setting-karaoke" aria-labelledby="setting-karaoke-label">
+        <span class="switch-slider"></span>
+      </label>
+    </div>
+
+    <div id="setting-rate-row" class="settings-row settings-row-column" hidden>
+      <span class="settings-row-label">話す速さ<span>Speech rate (reference audio and karaoke timing)</span></span>
+      <div id="setting-rate" class="settings-segmented" role="radiogroup" aria-label="Speech rate">
+        <button type="button" role="radio" aria-checked="false" class="segmented-btn" data-value="0.75">0.75×<span>ゆっくり</span></button>
+        <button type="button" role="radio" aria-checked="false" class="segmented-btn" data-value="0.9">0.9×<span>少し遅く</span></button>
+        <button type="button" role="radio" aria-checked="true" class="segmented-btn active" data-value="1">1.0×<span>普通</span></button>
+        <button type="button" role="radio" aria-checked="false" class="segmented-btn" data-value="1.2">1.2×<span>速く</span></button>
+      </div>
+    </div>
+
     <div class="settings-row settings-row-column">
       <span class="settings-row-label">練習レベル<span>Practice level (word length, cumulative)</span></span>
       <div id="setting-level" class="settings-segmented" role="radiogroup" aria-label="Practice level">
@@ -141,11 +163,18 @@
            block stays hidden, leaving the offline behaviour untouched. -->
       <!-- The sentence to say, shown whenever the coach is on. Every word is
            practised inside a carrier frame chosen by its part of speech
-           (です for nouns and adjectives, から for dictionary-form verbs),
+           (です for nouns and adjectives, こと for dictionary-form verbs and 大きな-type
+           prenominals; see the wordClass / pos fields in data/words.json),
            because 〜です after a verb is not Japanese. Only the word plus the
            following mora is scored; that mora is what separates heiban from
            odaka. Keep this in step with Coach.carrierText(). -->
       <p id="coach-sentence-hint" class="coach-sentence-hint" hidden></p>
+
+      <!-- Karaoke panel: count-in, hiragana lyric line, pitch lane (canvas)
+           and the time bar running from -tolerance to the reference's end
+           plus tolerance. Built by js/karaoke.js's createView() on each
+           karaoke take and cleared with the rest of the attempt UI. -->
+      <div id="karaoke-panel" class="karaoke" hidden></div>
 
       <div id="coach-row" class="coach-row" hidden>
         <p id="coach-status" class="inline-message" hidden></p>
@@ -180,6 +209,8 @@
 <script src="js/pitch-contour.js"></script>
 <script src="js/reference-audio.js"></script>
 <script src="js/coach.js"></script>
+<script src="js/live-pitch.js"></script>
+<script src="js/karaoke.js"></script>
 <script src="js/settings.js"></script>
 <script src="js/word-select.js"></script>
 <script src="js/app.js"></script>

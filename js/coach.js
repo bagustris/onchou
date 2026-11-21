@@ -44,7 +44,30 @@
   // Builds the reference-audio URL. Exported mainly so the test can assert
   // the query is encoded correctly -- a kana reading in a URL is exactly the
   // sort of thing that silently breaks when concatenated by hand.
-  function referenceUrl(word, styleId) {
+  function referenceUrl(word, styleId, speed) {
+    var params = referenceParams(word, styleId, speed);
+    return params ? BASE + '/reference?' + params.toString() : null;
+  }
+
+  // The same reference as JSON: per-mora timing, devoicing and the pitch the
+  // engine rendered. The karaoke draws its bars and paces its lyric line from
+  // this, so it must be built from exactly the parameters the audio and the
+  // attempt use -- speed included, since every boundary moves with it.
+  function referenceDetailUrl(word, styleId, speed) {
+    var params = referenceParams(word, styleId, speed);
+    return params ? BASE + '/reference/detail?' + params.toString() : null;
+  }
+
+  // The speech rate goes on the wire only when it is not the default. That
+  // keeps every 1.0x URL byte-identical to what it was before speed existed,
+  // so references already in the HTTP cache stay valid.
+  function speedParam(speed) {
+    var value = Number(speed);
+    if (!isFinite(value) || value <= 0 || Math.abs(value - 1) < 1e-6) return null;
+    return String(Math.round(value * 100) / 100);
+  }
+
+  function referenceParams(word, styleId, speed) {
     if (!word || !word.reading || !styleId) return null;
     var params = new URLSearchParams({
       reading: word.reading,
@@ -60,7 +83,9 @@
     // against the new one, for the same parameters.
     var version = state.health && state.health.voicevox && state.health.voicevox.version;
     if (version) params.set('v', version);
-    return BASE + '/reference?' + params.toString();
+    var rate = speedParam(speed);
+    if (rate) params.set('speed', rate);
+    return params;
   }
 
   // The carrier frames, keyed by the `pos` field data/words.json carries.
@@ -70,7 +95,7 @@
   // Duplicated rather than fetched because the UI needs the prompt before any
   // request has been made -- and because the whole sentence is what the
   // learner is asked to say, not the bare word.
-  var FRAMES = { verb: 'から', other: 'です' };
+  var FRAMES = { verb: 'こと', prenominal: 'こと', other: 'です' };
   var DEFAULT_POS = 'other';
 
   function frameFor(pos) {
@@ -202,7 +227,13 @@
   // Submits a recording or an uploaded file for scoring. `audio` is any Blob
   // or File -- the server decodes whatever the browser recorded (WebM/Opus in
   // Chrome, Ogg in Firefox) as well as whatever a learner uploads.
-  function submitAttempt(word, audio, styleId, filename) {
+  //
+  // `extra` is optional: { speed, karaokeLeadInS, karaokeToleranceS }. The
+  // speed must match the reference the learner heard, or the server aligns
+  // them against a reference at a different tempo. The two karaoke fields go
+  // together or not at all (the server rejects one without the other).
+  function submitAttempt(word, audio, styleId, filename, extra) {
+    extra = extra || {};
     if (!supported()) return Promise.reject(new Error('coach unavailable'));
     if (!styleId) return Promise.reject(new Error('no reference voice selected'));
 
@@ -215,6 +246,12 @@
     // for a missing value, but 0 is not a speaker any version of Nemo has.
     if (styleId) form.append('styleId', String(styleId));
     form.append('pos', word.pos || DEFAULT_POS);
+    var rate = speedParam(extra.speed);
+    if (rate) form.append('speed', rate);
+    if (isFinite(extra.karaokeLeadInS) && isFinite(extra.karaokeToleranceS)) {
+      form.append('karaokeLeadInS', String(Math.round(extra.karaokeLeadInS * 1000) / 1000));
+      form.append('karaokeToleranceS', String(Math.round(extra.karaokeToleranceS * 1000) / 1000));
+    }
 
     return fetch(BASE + '/attempt', { method: 'POST', body: form })
       .then(function (response) {
@@ -226,6 +263,15 @@
           function () { throw new Error('attempt ' + response.status); }
         );
       });
+  }
+
+  function referenceDetail(word, styleId, speed) {
+    var url = referenceDetailUrl(word, styleId, speed);
+    if (!url || !supported()) return Promise.reject(new Error('no reference'));
+    return fetch(url).then(function (response) {
+      if (!response.ok) throw new Error('reference ' + response.status);
+      return response.json();
+    });
   }
 
   // Per-mora levels in the shape js/pitch-diagram.js already renders, so the
@@ -243,6 +289,9 @@
     voices: voices,
     submitAttempt: submitAttempt,
     referenceUrl: referenceUrl,
+    referenceDetailUrl: referenceDetailUrl,
+    referenceDetail: referenceDetail,
+    speedParam: speedParam,
     isAvailable: isAvailable,
     pickVoice: pickVoice,
     summaryFor: summaryFor,

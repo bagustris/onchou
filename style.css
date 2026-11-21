@@ -970,3 +970,118 @@ main.tutorial {
   margin-left: -1.1rem;
   color: var(--incorrect);
 }
+
+/* ---- Karaoke mode (js/karaoke.js) ---- */
+
+:root {
+  --karaoke-bar: rgba(120, 120, 120, 0.28);
+}
+@media (prefers-color-scheme: dark) {
+  :root { --karaoke-bar: rgba(200, 200, 200, 0.22); }
+}
+
+.karaoke {
+  position: relative;
+  margin: 12px 0;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.karaoke-countin {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 3.5rem;
+  font-weight: 700;
+  color: var(--accent-learner);
+  pointer-events: none;
+  z-index: 1;
+}
+.karaoke-countin[hidden] { display: none; }
+
+/* The lyric line is the point of the mode: the learner reads the hiragana,
+   not the kanji, so it is large and each mora lights up as it comes due. */
+.karaoke-lyrics {
+  margin: 0 0 8px;
+  font-size: 1.9rem;
+  letter-spacing: 0.08em;
+  text-align: center;
+  line-height: 1.4;
+}
+.k-mora {
+  display: inline-block;
+  padding: 0 0.04em;
+  border-bottom: 3px solid transparent;
+  transition: color 80ms linear, transform 80ms linear;
+}
+.k-mora.k-frame { opacity: 0.6; }
+.k-mora.k-devoiced { text-decoration: underline dotted; text-underline-offset: 0.2em; }
+.k-mora.active {
+  color: var(--accent-learner);
+  border-bottom-color: var(--accent-learner);
+  transform: scale(1.12);
+}
+.k-mora.past { opacity: 0.85; }
+.k-mora.past.hit { color: var(--correct); }
+.k-mora.past.miss { color: var(--incorrect); }
+
+.karaoke-lane {
+  display: block;
+  width: 100%;
+  height: 140px;
+}
+
+.karaoke-timebar {
+  position: relative;
+  height: 10px;
+  margin-top: 8px;
+  border-radius: 5px;
+  overflow: hidden;
+  background: var(--border);
+}
+.kt-zone { position: absolute; top: 0; bottom: 0; }
+.kt-tol { background: repeating-linear-gradient(45deg, transparent 0 4px, rgba(127, 127, 127, 0.25) 4px 8px); }
+.kt-speech { background: rgba(127, 127, 127, 0.15); }
+.kt-fill {
+  position: absolute;
+  left: 0; top: 0; bottom: 0;
+  width: 0;
+  background: var(--accent-learner);
+  opacity: 0.45;
+}
+.kt-cursor {
+  position: absolute;
+  top: -2px; bottom: -2px;
+  width: 3px;
+  margin-left: -1px;
+  background: var(--accent-learner);
+}
+.karaoke-timebar.kt-waiting .kt-cursor { opacity: 0.3; }
+
+.karaoke-result {
+  margin: 8px 0 0;
+  text-align: center;
+  font-weight: 600;
+}
+.karaoke-result.good { color: var(--correct); }
+.karaoke-result.poor { color: var(--incorrect); }
+
+/* While a karaoke take runs, the kanji is dimmed so the learner reads the
+   hiragana line rather than reciting from memory. */
+.word-card.karaoke-running .word-text,
+.word-card.karaoke-running .word-reading { opacity: 0.25; }
+
+/* Carrier-frame morae after the scored one (the す of です): shown so the
+   whole sentence's pitch is visible, but faded and dashed because they are
+   never scored. See js/pitch-diagram.js's `context` option. */
+.pitch-dot-context { opacity: 0.45; }
+.pitch-line-context { stroke-dasharray: 2 2; opacity: 0.45; }
+.pitch-kana {
+  font-size: 9px;
+  fill: var(--fg);
+  opacity: 0.75;
+}
+.pitch-kana-context { opacity: 0.4; }

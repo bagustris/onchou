@@ -1,0 +1,311 @@
+// Tests for js/karaoke.js's pure timeline and scorer.
+//
+//   node js/__tests__/karaoke-test.js
+//
+// createView() is canvas/DOM and is browser-verified, matching how
+// js/pitch-contour.js's renderSVG is treated.
+const assert = require('assert');
+const path = require('path');
+
+const Karaoke = require(path.join(__dirname, '..', 'karaoke.js'));
+
+let passed = 0;
+function test(name, fn) {
+  try {
+    fn();
+    passed++;
+    console.log(`ok   ${name}`);
+  } catch (err) {
+    console.log(`FAIL ${name}: ${err.message}`);
+    process.exitCode = 1;
+  }
+}
+
+function near(got, expected, eps = 1e-9) {
+  assert.ok(Math.abs(got - expected) <= eps, `${got} != ${expected}`);
+}
+
+// さくらです as /api/reference/detail returns it: times include the
+// engine's leading silence (0.1 s), す is devoiced, and only さくら + で are
+// scored (word plus one mora).
+function reference(speed = 1.0) {
+  const lengths = [0.15, 0.13, 0.12, 0.12, 0.14].map((d) => d / speed);
+  const kana = ['さ', 'く', 'ら', 'で', 'す'];
+  const rel = [-1.5, 2.0, 2.0, 1.0, null];
+  let cursor = 0.1 / speed;
+  const moras = kana.map((k, i) => {
+    const start = cursor;
+    cursor += lengths[i];
+    return {
+      kana: k,
+      devoiced: i === 4,
+      rel_semitones: rel[i],
+      start_s: start,
+      vowel_start_s: start + lengths[i] / 3,
+      end_s: cursor,
+      is_particle: i === 3,
+      is_scored: i < 4,
+    };
+  });
+  return { reading: 'さくら', carrier_text: 'さくらです', speed, moras, duration_s: cursor + 0.1 / speed };
+}
+
+// Synthesises capture frames on the RECORDING clock, every 10 ms across the
+// whole window, from a pitch function of karaoke time (semitones re 100 Hz,
+// or null for unvoiced).
+function frames(timeline, stAt) {
+  const out = [];
+  for (let ms = 0; ms <= timeline.totalS * 1000; ms += 10) {
+    const t = ms / 1000 - timeline.leadIn;
+    const st = stAt(t);
+    out.push({ tMs: ms, hz: st == null ? null : 100 * Math.pow(2, st / 12) });
+  }
+  return out;
+}
+
+// The reference's own contour, shifted into a different voice range, spoken
+// `delay` seconds late and `stretch` times slower.
+function imitation(timeline, { key = 7, delay = 0, stretch = 1, flat = false } = {}) {
+  return (t) => {
+    const local = (t - delay) / stretch;
+    const mora = timeline.moras.find((m) => local >= m.start && local < m.end);
+    if (!mora || mora.rel == null) return null;
+    return key + (flat ? 1 : mora.rel);
+  };
+}
+
+function score(timeline, stAt) {
+  const scorer = Karaoke.createScorer(timeline);
+  frames(timeline, stAt).forEach((f) => scorer.push(f));
+  return { summary: scorer.summary(), frames: scorer.frames };
+}
+
+test('tolerances scale with 1/speed', () => {
+  near(Karaoke.toleranceFor(1), Karaoke.BASE_TOLERANCE_S);
+  near(Karaoke.toleranceFor(0.75), Karaoke.BASE_TOLERANCE_S / 0.75);
+  near(Karaoke.toleranceFor(1.2), Karaoke.BASE_TOLERANCE_S / 1.2);
+  near(Karaoke.slackFor(0.75), Karaoke.BASE_SLACK_S / 0.75);
+  assert.ok(Karaoke.countInFor(0.75) > Karaoke.countInFor(1.2));
+  // Garbage in falls back to 1.0 rather than dividing by zero.
+  near(Karaoke.toleranceFor(0), Karaoke.BASE_TOLERANCE_S);
+  near(Karaoke.toleranceFor('x'), Karaoke.BASE_TOLERANCE_S);
+});
+
+test('timeline puts t=0 at the first mora and spans -tol to end+tol', () => {
+  const tl = Karaoke.buildTimeline(reference(), 1.0);
+  near(tl.moras[0].start, 0);
+  near(tl.span, 0.66);
+  near(tl.barStart, -tl.tolerance);
+  near(tl.barEnd, tl.span + tl.tolerance);
+  near(tl.leadIn, tl.countIn + tl.tolerance);
+  near(tl.totalS, tl.countIn + tl.tolerance * 2 + tl.span);
+  assert.strictEqual(tl.text, 'さくらです');
+});
+
+test('timeline keeps devoicing and the scored span', () => {
+  const tl = Karaoke.buildTimeline(reference(), 1.0);
+  assert.strictEqual(tl.moras[4].rel, null, 'devoiced す has no pitch target');
+  assert.strictEqual(tl.moras[4].devoiced, true);
+  assert.deepStrictEqual(tl.moras.map((m) => m.scored), [true, true, true, true, false]);
+  assert.ok(tl.range.min < -1.5 && tl.range.max > 2.0);
+});
+
+test('timeline uses the server-scaled times as given at other speeds', () => {
+  const slow = Karaoke.buildTimeline(reference(0.75), 0.75);
+  const normal = Karaoke.buildTimeline(reference(1.0), 1.0);
+  near(slow.span, normal.span / 0.75, 1e-9);
+  near(slow.tolerance, normal.tolerance / 0.75, 1e-9);
+});
+
+test('timeline refuses a reference with no morae', () => {
+  assert.strictEqual(Karaoke.buildTimeline(null, 1), null);
+  assert.strictEqual(Karaoke.buildTimeline({ moras: [] }, 1), null);
+});
+
+test('a faithful imitation in another key is all green and on time', () => {
+  const tl = Karaoke.buildTimeline(reference(), 1.0);
+  const { summary } = score(tl, imitation(tl, { key: 9 }));
+  assert.strictEqual(summary.score, 100);
+  assert.strictEqual(summary.timing, 'none');
+  assert.strictEqual(Karaoke.grade(summary), 'good');
+  assert.deepStrictEqual(summary.moras.map((m) => m.status), ['hit', 'hit', 'hit', 'hit', 'context']);
+  near(summary.onsetS, 0, 0.011);
+});
+
+test('a flat contour cannot be offset into a match', () => {
+  const tl = Karaoke.buildTimeline(reference(), 1.0);
+  const { summary } = score(tl, imitation(tl, { flat: true }));
+  assert.ok(summary.score < 100, `score ${summary.score}`);
+  // The reference rises 3.5 st into く and is level after it. A flat reading
+  // misses exactly that step -- and must not be rescued by comparing a hop
+  // in く with its own level through the next mora's slack window.
+  assert.deepStrictEqual(summary.moras.map((m) => m.status), ['hit', 'miss', 'hit', 'hit', 'context']);
+  assert.strictEqual(summary.moraHits, 3);
+  assert.strictEqual(summary.moraTotal, 4);
+  // Not green, however many hops were right: the accent step was missed.
+  assert.notStrictEqual(Karaoke.grade(summary), 'good');
+  assert.ok(Karaoke.summaryText(summary).includes('3/4拍'), Karaoke.summaryText(summary));
+});
+
+test('an octave error from the tracker is folded, not scored as a miss', () => {
+  const tl = Karaoke.buildTimeline(reference(), 1.0);
+  const base = imitation(tl, { key: 5 });
+  // Every 7th voiced hop jumps an octave, as YIN does on a creaky voice.
+  let n = 0;
+  const { summary } = score(tl, (t) => {
+    const st = base(t);
+    if (st == null) return null;
+    n += 1;
+    return n % 7 === 0 ? st + 12 : st;
+  });
+  assert.strictEqual(summary.score, 100);
+});
+
+test('frames outside the bar are "out", and gaps are "idle"', () => {
+  const tl = Karaoke.buildTimeline(reference(), 1.0);
+  const { frames: judged } = score(tl, () => 3);
+  const countIn = judged.filter((f) => f.t < tl.barStart);
+  assert.ok(countIn.length > 0 && countIn.every((f) => f.status === 'out'));
+  // Inside the devoiced す and the tolerance tail there is no bar to match.
+  const inSu = judged.filter((f) => f.t >= tl.moras[4].start + tl.slack && f.t < tl.moras[4].end);
+  assert.ok(inSu.length > 0 && inSu.every((f) => f.status === 'idle'), 'devoiced mora is idle');
+});
+
+test('starting later than the tolerance reads as late', () => {
+  const tl = Karaoke.buildTimeline(reference(), 1.0);
+  const { summary } = score(tl, imitation(tl, { delay: tl.tolerance + 0.1 }));
+  assert.strictEqual(summary.timing, 'late');
+});
+
+test('voicing in the count-in reads as early', () => {
+  const tl = Karaoke.buildTimeline(reference(), 1.0);
+  const { summary } = score(tl, imitation(tl, { delay: -(tl.tolerance + 0.15) }));
+  assert.strictEqual(summary.timing, 'early');
+});
+
+test('speaking far slower than the reference reads as too slow', () => {
+  const tl = Karaoke.buildTimeline(reference(), 1.0);
+  // 1.6x slower keeps the onset on time but ends ~0.4 s after the reference;
+  // with this 0.66 s sentence the end is still inside the bar.
+  const stretched = Karaoke.buildTimeline(reference(), 1.0);
+  stretched.tolerance = 0.2; // tighter than the default so 1.6x lands outside it
+  const { summary } = score(stretched, imitation(stretched, { stretch: 1.6 }));
+  assert.strictEqual(summary.timing, 'too_slow');
+});
+
+test('speech still going at the end of the bar is cut off', () => {
+  const tl = Karaoke.buildTimeline(reference(), 1.0);
+  const { summary } = score(tl, (t) => (t >= 0 ? 4 : null));
+  assert.strictEqual(summary.ranPastEnd, true);
+  assert.strictEqual(summary.timing, 'cut_off');
+});
+
+test('the same lateness is forgiven at a slower speech rate', () => {
+  // 0.6 s late is outside 1.0x's 0.5 s tolerance but inside 0.75x's 0.67 s.
+  const fast = Karaoke.buildTimeline(reference(1.0), 1.0);
+  const slow = Karaoke.buildTimeline(reference(0.75), 0.75);
+  assert.strictEqual(score(fast, imitation(fast, { delay: 0.6 })).summary.timing, 'late');
+  assert.notStrictEqual(score(slow, imitation(slow, { delay: 0.6 })).summary.timing, 'late');
+});
+
+test('every scored mora counts, including ones never reached', () => {
+  const tl = Karaoke.buildTimeline(reference(), 1.0);
+  // Perfect, but stopped after the first syllable: the three unreached
+  // scored morae are misses, not left out. This read "100% (1/1)" before.
+  const base = imitation(tl, { key: 4 });
+  const { summary } = score(tl, (t) => (t < tl.moras[0].end ? base(t) : null));
+  assert.deepStrictEqual(summary.moras.map((m) => m.status), ['hit', 'miss', 'miss', 'miss', 'context']);
+  assert.strictEqual(summary.moraTotal, 4);
+  assert.strictEqual(summary.score, 25);
+  assert.strictEqual(Karaoke.grade(summary), 'poor');
+});
+
+test('carrier-frame morae after the first are drawn but never judged', () => {
+  // たべること: た べ る are the word, こ is the scored frame mora, と is
+  // context only.
+  const lengths = [0.13, 0.13, 0.12, 0.12, 0.13];
+  const kana = ['た', 'べ', 'る', 'こ', 'と'];
+  const rel = [-1.0, 2.0, -1.0, -2.0, -2.5];
+  let cursor = 0.1;
+  const moras = kana.map((k, i) => {
+    const start = cursor;
+    cursor += lengths[i];
+    return { kana: k, devoiced: false, rel_semitones: rel[i], start_s: start, end_s: cursor,
+      is_particle: i === 3, is_scored: i < 4 };
+  });
+  const tl = Karaoke.buildTimeline({ moras }, 1.0);
+  const base = imitation(tl, { key: 3 });
+  // Correct everywhere except と, which is 8 semitones too high.
+  const { summary, frames: judged } = score(tl, (t) => {
+    const st = base(t);
+    return st != null && t >= tl.moras[4].start ? st + 8 : st;
+  });
+  assert.strictEqual(summary.score, 100, 'と must not cost anything');
+  assert.strictEqual(summary.moraTotal, 4);
+  assert.strictEqual(summary.moras[4].status, 'context');
+  const inTo = judged.filter((f) => f.t >= tl.moras[4].start + 0.05 && f.t < tl.moras[4].end && f.st != null);
+  assert.ok(inTo.length > 0 && inTo.every((f) => f.status === 'context'), 'と hops are context');
+  assert.ok(inTo.every((f) => f.mapped != null), 'と hops are still placed on the lane');
+});
+
+test('a correct reading started late (within tolerance) still scores 100%', () => {
+  // Measured in Chrome: a 0.15 s offset, normal when reading along, put every
+  // hop over the previous mora's bar and scored 1 of 4 before the take was
+  // aligned to the reference.
+  const tl = Karaoke.buildTimeline(reference(), 1.0);
+  for (const delay of [-0.3, -0.15, 0.15, 0.3]) {
+    const { summary } = score(tl, imitation(tl, { key: 6, delay }));
+    assert.strictEqual(summary.score, 100, `delay ${delay}: ${summary.score}`);
+    assert.strictEqual(summary.timing, 'none', `delay ${delay}`);
+  }
+});
+
+test('a correct reading at a clearly different pace still scores 100%', () => {
+  const tl = Karaoke.buildTimeline(reference(), 1.0);
+  for (const stretch of [0.75, 1.3]) {
+    const { summary } = score(tl, imitation(tl, { key: 2, stretch }));
+    assert.strictEqual(summary.score, 100, `stretch ${stretch}: ${summary.score}`);
+  }
+});
+
+test('an onset glitch does not turn a correct reading red, live or final', () => {
+  // Measured in Chrome: five hops ~10 semitones low just before the vowel
+  // set the detected start 0.1 s early, and the live colours showed two red
+  // syllables on a correct reading.
+  const tl = Karaoke.buildTimeline(reference(), 1.0);
+  const base = imitation(tl, { key: 8 });
+  const glitchy = (t) => (t >= -0.06 && t < 0 ? 8 - 10 : base(t));
+  const scorer = Karaoke.createScorer(tl);
+  const all = frames(tl, glitchy);
+  // Live, halfway through the sentence: everything already spoken is green.
+  const half = all.filter((f) => f.tMs / 1000 - tl.leadIn < tl.moras[2].end);
+  half.forEach((f) => scorer.push(f));
+  const live = scorer.snapshot();
+  assert.deepStrictEqual(live.moras.slice(0, 3).map((m) => m.status), ['hit', 'hit', 'hit']);
+  // And at the end.
+  all.slice(half.length).forEach((f) => scorer.push(f));
+  assert.strictEqual(scorer.summary().score, 100);
+});
+
+test('alignment does not rescue a wrong contour', () => {
+  const tl = Karaoke.buildTimeline(reference(), 1.0);
+  const { summary } = score(tl, imitation(tl, { flat: true, delay: 0.2 }));
+  assert.strictEqual(summary.moras[1].status, 'miss', 'the missed rise into く stays red');
+});
+
+test('silence scores nothing rather than zero', () => {
+  const tl = Karaoke.buildTimeline(reference(), 1.0);
+  const { summary } = score(tl, () => null);
+  assert.strictEqual(summary.score, null);
+  assert.strictEqual(summary.onsetS, null);
+  assert.strictEqual(summary.timing, 'none');
+  assert.ok(Karaoke.summaryText(summary).includes('no voice'));
+});
+
+test('summaryText names the score and the timing in both languages', () => {
+  const text = Karaoke.summaryText({ score: 82, timing: 'late' });
+  assert.ok(text.includes('82%'));
+  assert.ok(text.includes('遅い') && text.includes('late'), text);
+});
+
+console.log(`\nkaraoke-test: ${passed} passed`);

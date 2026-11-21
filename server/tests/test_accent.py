@@ -23,6 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from server import phonemes
 from server.accent import (
+    FRAMES,
     accent_type,
     carrier_text,
     mora_count,
@@ -74,8 +75,10 @@ def test_carrier_frame_shape() -> None:
     """Every word is practised inside a sentence, not in isolation."""
     assert carrier_text("さくら") == "さくらです"
     assert carrier_text("さくら", "other") == "さくらです"
-    # 〜です after a dictionary-form verb is not Japanese, so verbs get から.
-    assert carrier_text("たべる", "verb") == "たべるから"
+    # 〜です after a dictionary-form verb or a prenominal adjective is not
+    # Japanese, so both get こと.
+    assert carrier_text("たべる", "verb") == "たべること"
+    assert carrier_text("おおきな", "prenominal") == "おおきなこと"
     # An unknown or missing part of speech falls back to the noun frame.
     assert carrier_text("ねこ", None) == "ねこです"
     assert carrier_text("ねこ", "nonsense") == "ねこです"
@@ -137,9 +140,20 @@ def test_every_word_in_the_list_gets_a_consistent_frame() -> None:
         scored = scored_mora_count(reading)
         assert scored <= len(spoken), (reading, scored, len(spoken))
         assert len(target_pattern(reading, entry["accentNum"])) == scored, reading
-        # Every entry must carry a part of speech, or it silently gets the
-        # noun frame -- wrong for the 276 verbs.
-        assert entry.get("pos") in {"verb", "other"}, (reading, entry.get("pos"))
+        # Every entry must carry a frame key, or it silently gets the noun
+        # frame -- wrong for every verb and prenominal.
+        assert entry.get("pos") in FRAMES, (reading, entry.get("pos"))
+        # ...and a word class that agrees with it, since tools/annotate-pos.py
+        # derives one from the other.
+        cls = entry.get("wordClass")
+        expected = (
+            "verb" if cls in {"verb-u", "verb-ru", "verb-irr"}
+            else "prenominal" if cls == "adj-pre"
+            else "other" if cls in {"noun", "adj-i", "adj-na", "adv", "expr"}
+            else None
+        )
+        assert expected is not None, (reading, cls)
+        assert entry["pos"] == expected, (reading, cls, entry["pos"])
     verbs = sum(1 for e in entries if e["pos"] == "verb")
     print(f"  checked the carrier frame for {len(entries)} words ({verbs} verbs)")
 

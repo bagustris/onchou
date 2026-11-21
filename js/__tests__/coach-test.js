@@ -105,7 +105,8 @@ test('carrierText picks the frame by part of speech', () => {
   // 「食べるです」 is not Japanese.
   assert.strictEqual(Coach.carrierText({ reading: 'さくら', pos: 'other' }), 'さくらです');
   assert.strictEqual(Coach.carrierText({ reading: 'きびしい', pos: 'other' }), 'きびしいです');
-  assert.strictEqual(Coach.carrierText({ reading: 'たべる', pos: 'verb' }), 'たべるから');
+  assert.strictEqual(Coach.carrierText({ reading: 'たべる', pos: 'verb' }), 'たべること');
+  assert.strictEqual(Coach.carrierText({ reading: 'おおきな', pos: 'prenominal' }), 'おおきなこと');
   // An entry with no pos falls back to the noun frame rather than breaking.
   assert.strictEqual(Coach.carrierText({ reading: 'ねこ' }), 'ねこです');
   assert.strictEqual(Coach.carrierText(null), '');
@@ -159,6 +160,34 @@ test('every word carries a part of speech', () => {
   const missing = words.filter(w => !w.pos);
   assert.strictEqual(missing.length, 0,
     `${missing.length} entries have no pos; run tools/annotate-pos.py`);
+  // ...and a word class from tools/annotate-pos.py's fixed list.
+  const classes = new Set(['noun', 'verb-u', 'verb-ru', 'verb-irr',
+    'adj-i', 'adj-na', 'adj-pre', 'adv', 'expr']);
+  const unclassed = words.filter(w => !classes.has(w.wordClass));
+  assert.strictEqual(unclassed.length, 0,
+    `${unclassed.length} entries have no valid wordClass, e.g. ${unclassed[0] && unclassed[0].word}`);
+});
+
+test('speed is sent only when it is not the default', () => {
+  const word = { reading: 'ねこ', accentNum: 1 };
+  // 1.0x URLs must stay byte-identical to the pre-speed ones, or every
+  // reference already in the HTTP cache is fetched again for nothing.
+  assert.strictEqual(Coach.referenceUrl(word, 10005, 1.0), Coach.referenceUrl(word, 10005));
+  assert.strictEqual(new URLSearchParams(Coach.referenceUrl(word, 10005, 1).split('?')[1]).get('speed'), null);
+  const slow = new URLSearchParams(Coach.referenceUrl(word, 10005, 0.75).split('?')[1]);
+  assert.strictEqual(slow.get('speed'), '0.75');
+  assert.strictEqual(Coach.speedParam(NaN), null);
+  assert.strictEqual(Coach.speedParam(0), null);
+});
+
+test('referenceDetailUrl carries the same parameters as the audio', () => {
+  const word = { reading: 'たべる', accentNum: 2, pos: 'verb' };
+  const audio = Coach.referenceUrl(word, 10005, 1.2).split('?')[1];
+  const detail = Coach.referenceDetailUrl(word, 10005, 1.2);
+  assert.ok(detail.startsWith('/api/reference/detail?'), detail);
+  // The karaoke's bars must describe the exact clip the learner heard.
+  assert.strictEqual(detail.split('?')[1], audio);
+  assert.strictEqual(Coach.referenceDetailUrl(word, null, 1.2), null);
 });
 
 console.log(`\n${passed} passed`);

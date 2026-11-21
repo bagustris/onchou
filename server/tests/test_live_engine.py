@@ -206,6 +206,39 @@ def test_heiban_and_odaka_produce_different_audio() -> None:
     asyncio.run(_with_agent(check))
 
 
+def test_slower_reference_timing_matches_the_audio_actually_rendered() -> None:
+    """speedScale divides every length, silence included, and the query does not.
+
+    The timings are derived from the query, so if the engine scaled something
+    we did not (or vice versa) the reported duration would drift away from the
+    real audio -- invisible in the numbers, and every karaoke boundary wrong.
+    """
+    if not AVAILABLE:
+        print("  skipped: no engine")
+        return
+
+    async def check(engine, agent):
+        import io
+
+        import soundfile as sf
+
+        style = _style_id(engine)
+        normal = await agent.build("あのひと", 2, style, speed=1.0)
+        slow = await agent.build("あのひと", 2, style, speed=0.75)
+
+        want = normal.reference.duration_s / 0.75
+        got = slow.reference.duration_s
+        assert abs(got - want) <= 0.05 * want, f"duration {got:.3f}s, expected ~{want:.3f}s"
+
+        info = sf.info(io.BytesIO(slow.wav))
+        actual = info.frames / info.samplerate
+        assert abs(actual - got) <= 0.05, (
+            f"reported {got:.3f}s but the WAV is {actual:.3f}s long"
+        )
+
+    asyncio.run(_with_agent(check))
+
+
 def test_synthesized_speech_scores_as_the_accent_it_encodes() -> None:
     """End to end on real speech: the pipeline's strongest single check.
 
@@ -288,7 +321,7 @@ def test_reference_audio_is_not_told_it_mispronounced_itself() -> None:
         complaints = []
         # Verbs are included deliberately: they take a different carrier
         # frame, and a mispronunciation threshold tuned only on nouns accused
-        # かけあうから -- which had scored a perfect 5 of 5 on pitch in the
+        # かけあう in its verb frame -- which had scored a perfect 5 of 5 on pitch in the
         # same breath.
         cases = [
             ("あのひと", 2, "other"), ("です", 1, "other"), ("さくら", 0, "other"),

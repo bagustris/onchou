@@ -48,6 +48,11 @@
     settingCoach: document.getElementById('setting-coach'),
     settingVoiceRow: document.getElementById('setting-voice-row'),
     settingVoice: document.getElementById('setting-voice'),
+    settingKaraokeRow: document.getElementById('setting-karaoke-row'),
+    settingKaraoke: document.getElementById('setting-karaoke'),
+    settingRateRow: document.getElementById('setting-rate-row'),
+    settingRate: document.getElementById('setting-rate'),
+    karaokePanel: document.getElementById('karaoke-panel'),
     settingLevelButtons: Array.prototype.slice.call(
       document.querySelectorAll('#setting-level .segmented-btn')
     ),
@@ -103,6 +108,15 @@
   // time there is anything to submit, recordingWord is already null.
   var coachWord = null;
 
+  // The live karaoke take, or null. Holds its timeline, scorer, view and
+  // animation frame; see startKaraokeFlow.
+  var karaokeSession = null;
+  // What the take with sequence `seq` was recorded under: the speech rate,
+  // and for a karaoke take where in the recording speech was cued. Read when
+  // the audio Blob arrives (after the trace), so it cannot live on the
+  // karaoke session alone -- Retry may already have cleared that.
+  var attemptContext = null;
+
   var attemptSeq = 0;
   var attemptAudioUrl = null;
   var attemptAudio = null;
@@ -146,6 +160,7 @@
     els.recordBtn.textContent = 'Record';
     clearCoachFeedback();
     els.coachRow.hidden = true;
+    teardownKaraoke();
     // Only clear a TRANSIENT play-error note here -- a PERMANENT
     // "no Japanese voice on this device" note (see disablePlayButton) must
     // survive a word change, since that condition doesn't change per word
@@ -169,11 +184,38 @@
     currentWord = word;
     els.wordText.textContent = word.word;
     els.wordReading.textContent = word.reading;
-    var levels = targetLevelsFor(word);
-    els.targetDiagram.innerHTML = PitchDiagram.renderSVG(levels, { variant: 'target' });
+    renderTargetDiagram();
     resetAttemptUI();
     updateSentenceHint();
     if (SettingsManager.get('autoPlayReference')) playReference();
+  }
+
+  // The target diagram. In coach mode the learner says a whole carrier
+  // sentence (さくらです), so the diagram shows all of it with kana under each
+  // dot: the word, the frame's first mora (the hollow dot -- scored, it is
+  // what separates heiban from odaka), and the rest of the frame faded and
+  // dashed, because it is never scored. Without the coach it stays the
+  // word-plus-hollow-dot diagram it has always been.
+  function renderTargetDiagram() {
+    var word = currentWord;
+    if (!word) return;
+    var levels = targetLevelsFor(word);
+    if (!coachActive()) {
+      els.targetDiagram.innerHTML = PitchDiagram.renderSVG(levels, { variant: 'target' });
+      return;
+    }
+    var frame = PitchDiagram.moraSplit(Coach.frameFor(word.pos));
+    // After the word, the frame keeps the trailing level: a heiban word
+    // never falls (the engine renders it that way, nucleus past the whole
+    // phrase), and an accented one has already fallen.
+    var trailing = levels[levels.length - 1];
+    var full = levels.concat(frame.slice(1).map(function () { return trailing; }));
+    els.targetDiagram.innerHTML = PitchDiagram.renderSVG(full, {
+      variant: 'target',
+      context: frame.length - 1,
+      kana: PitchDiagram.moraSplit(word.reading).concat(frame),
+      label: Coach.carrierText(word) + ' ' + full.join(''),
+    });
   }
 
   function nextWord() {
@@ -283,6 +325,11 @@
         els.settingVoiceRow.hidden = voices.length === 0;
         els.settingCoachRow.hidden = false;
         els.settingCoach.checked = SettingsManager.get('coachEnabled') === true;
+        // Both depend on the VOICEVOX reference, so they appear with it.
+        els.settingKaraokeRow.hidden = false;
+        els.settingKaraoke.checked = SettingsManager.get('karaoke') !== false;
+        els.settingRateRow.hidden = false;
+        syncRateButtons();
         clearCoachFeedback();
         els.coachRow.hidden = true;
         applyCoachVisibility();
@@ -304,6 +351,7 @@
       els.coachRow.hidden = true;
     }
     updateSentenceHint();
+    renderTargetDiagram();
   }
 
   // Shows the sentence to say. Every word is practised inside a carrier
@@ -347,7 +395,13 @@
     if (!coachActive() || !blob || !word) return;
     showCoachStatus('Analysing your pronunciation…');
 
-    Coach.submitAttempt(word, blob, coachStyleId, filename)
+    // The reference this take was made against: same speed, and for a
+    // karaoke take, the cue position so the server can judge timing.
+    var extra = (attemptContext && attemptContext.seq === seq)
+      ? attemptContext
+      : { speed: currentSpeed() };
+
+    Coach.submitAttempt(word, blob, coachStyleId, filename, extra)
       .then(function (response) {
         if (seq !== attemptSeq) return;
         renderCoachResult(response);
@@ -428,7 +482,7 @@
   // Plays the VOICEVOX reference instead of the browser voice. Falls back by
   // rejecting, so the caller can hand off to ReferenceAudio unchanged.
   function playCoachReference(word) {
-    var url = Coach.referenceUrl(word, coachStyleId);
+    var url = Coach.referenceUrl(word, coachStyleId, currentSpeed());
     if (!url) return Promise.reject(new Error('no reference url'));
 
     if (!coachReferenceAudio) {
@@ -706,6 +760,189 @@
     els.compareBtn.addEventListener('click', compareWithReference);
   }
 
+  // ---- Karaoke (coach-only guided take) ----
+  //
+  // The learner reads the carrier sentence's hiragana off a lyric line that
+  // lights up mora by mora, paced by the VOICEVOX reference's own timing,
+  // while their live pitch is drawn over the reference's per-mora pitch bars
+  // and each hop turns green or red. The recording window is fixed: a
+  // count-in, then the time bar from -tolerance to the reference's end plus
+  // tolerance, then it stops by itself. The take is submitted to the coach
+  // exactly like an ordinary recording, plus where speech was cued, so the
+  // verdict and its feedback stay the coach's; the karaoke adds its own live
+  // score and timing line on top. See js/karaoke.js for the timeline.
+
+  function currentSpeed() {
+    var value = Number(SettingsManager.get('speechRate'));
+    return isFinite(value) && value > 0 ? value : 1.0;
+  }
+
+  function karaokeActive() {
+    return coachActive()
+      && SettingsManager.get('karaoke') !== false
+      && typeof Karaoke !== 'undefined'
+      && typeof LivePitch !== 'undefined'
+      && typeof requestAnimationFrame === 'function';
+  }
+
+  function teardownKaraoke() {
+    if (karaokeSession) {
+      karaokeSession.done = true;
+      if (karaokeSession.raf) cancelAnimationFrame(karaokeSession.raf);
+      if (karaokeSession.view) karaokeSession.view.destroy();
+      karaokeSession = null;
+    }
+    if (els.karaokePanel) {
+      els.karaokePanel.hidden = true;
+      els.karaokePanel.innerHTML = '';
+    }
+    els.quiz.classList.remove('karaoke-running');
+  }
+
+  // Shared by both recording flows: puts the controls back after a take
+  // could not start at all, and says why.
+  function recordingFailed(err) {
+    isRecording = false;
+    recordingActive = false;
+    recordingWord = null;
+    els.recIndicator.hidden = true;
+    els.recordBtn.disabled = false;
+    els.recordBtn.textContent = 'Record';
+    els.nextBtn.disabled = false;
+    els.playBtn.disabled = playPermanentlyUnavailable;
+    if (err && err.type === 'permission-denied') {
+      els.micMessage.hidden = false;
+      els.micMessage.textContent = 'Microphone access is needed to practice pronunciation -- allow it and try again.';
+    } else {
+      els.micMessage.hidden = false;
+      els.micMessage.textContent = (err && err.message) || 'Could not start recording.';
+    }
+  }
+
+  function startKaraokeFlow() {
+    resetAttemptUI();
+    // Nothing may be playing when the mic opens -- the reference would be
+    // scored as the learner's own voice. The karaoke is deliberately silent:
+    // the learner listens first with Play, then reads along.
+    cancelAnyReference();
+    els.recordBtn.disabled = true;
+    recordingActive = true;
+    recordingWord = currentWord;
+    coachWord = currentWord;
+    recordingWasHidden = document.hidden === true;
+    els.nextBtn.disabled = true;
+    els.playBtn.disabled = true;
+
+    var seq = ++attemptSeq;
+    var word = currentWord;
+    var speed = currentSpeed();
+    attemptContext = { seq: seq, speed: speed };
+    showCoachStatus('カラオケを準備中… / Preparing karaoke…');
+
+    Promise.all([Coach.referenceDetail(word, coachStyleId, speed), LivePitch.load()])
+      .then(function (results) {
+        if (seq !== attemptSeq) return null;
+        var timeline = Karaoke.buildTimeline(results[0], speed);
+        if (!timeline) throw new Error('The reference for this word has no morae.');
+        els.coachStatus.hidden = true;
+        els.coachRow.hidden = true;
+
+        var session = {
+          seq: seq,
+          timeline: timeline,
+          scorer: Karaoke.createScorer(timeline),
+          view: Karaoke.createView(els.karaokePanel, timeline),
+          raf: null,
+          done: false,
+          offsetS: 0,
+        };
+        karaokeSession = session;
+        els.quiz.classList.add('karaoke-running');
+
+        return PitchDetect.startRecording({
+          tracker: function (sampleRate) { return LivePitch.createTracker(sampleRate); },
+          onFrame: function (frame) { session.scorer.push(frame); },
+          // The karaoke stops itself at the end of the bar; this is only the
+          // backstop for a hidden tab, where animation frames stop entirely.
+          maxDurationMs: timeline.totalS * 1000 + 1500,
+          onAutoStop: function (trace) { finishKaraoke(session, trace); },
+          onAudio: function (blob) { receiveAttemptAudio(blob, seq); },
+        }).then(function () {
+          if (session.done) return;
+          isRecording = true;
+          els.recIndicator.hidden = false;
+          els.recordBtn.disabled = false;
+          els.recordBtn.textContent = 'Stop';
+          session.offsetS = PitchDetect.recordingOffsetMs() / 1000;
+          attemptContext = {
+            seq: seq,
+            speed: speed,
+            karaokeLeadInS: timeline.leadIn + session.offsetS,
+            karaokeToleranceS: timeline.tolerance,
+          };
+          session.raf = requestAnimationFrame(function () { karaokeTick(session); });
+        });
+      })
+      .catch(function (err) {
+        if (seq !== attemptSeq) return;
+        teardownKaraoke();
+        if (err && err.type) {
+          recordingFailed(err);
+          return;
+        }
+        // The reference could not be fetched (a sleeping Space, an engine
+        // error). The controls come back; the ordinary recording path is
+        // one setting away, so say so rather than silently switching modes.
+        recordingFailed({ message: 'Karaoke is unavailable right now ('
+          + ((err && err.message) || 'no reference') + '). Turn karaoke off in Settings to record normally.' });
+      });
+  }
+
+  function karaokeTick(session) {
+    if (session.done || karaokeSession !== session) return;
+    var ms = PitchDetect.elapsedMs();
+    if (ms === null) return;
+    var timeline = session.timeline;
+    var elapsed = ms / 1000;
+
+    if (elapsed < timeline.countIn) {
+      session.view.countIn(Karaoke.COUNT_IN_BEATS - Math.floor(elapsed / timeline.beat));
+    } else {
+      session.view.countIn(0);
+    }
+    // Re-judged from scratch every 50 ms rather than on every frame: the
+    // snapshot replays the whole take, and 20 times a second is smooth
+    // enough for colours while leaving the main thread to the audio tap.
+    var now = Date.now();
+    if (!session.snap || now - session.snapAt >= 50) {
+      session.snap = session.scorer.snapshot();
+      session.snapAt = now;
+    }
+    session.view.update(elapsed - timeline.leadIn, session.snap.frames, session.snap.moras);
+
+    if (elapsed >= timeline.totalS) {
+      finishKaraoke(session, PitchDetect.stopRecording());
+      return;
+    }
+    session.raf = requestAnimationFrame(function () { karaokeTick(session); });
+  }
+
+  // Ends a karaoke take: by itself at the end of the bar, by the learner's
+  // Stop, or by PitchDetect's backstop. Runs once per session.
+  function finishKaraoke(session, trace) {
+    if (session.done) return;
+    session.done = true;
+    if (session.raf) cancelAnimationFrame(session.raf);
+    els.quiz.classList.remove('karaoke-running');
+    // The summary re-judges the whole take aligned to the reference, so its
+    // own hops (not the live ones) are what the final picture shows.
+    var summary = session.scorer.summary();
+    session.view.finish(summary, summary.frames || session.scorer.frames);
+    // Restores the controls. In coach mode it returns before any local
+    // scoring, which is right: the coach scores the take.
+    handleTrace(trace);
+  }
+
   // ---- Recording / scoring ----
 
   function handleTrace(trace) {
@@ -827,6 +1064,7 @@
     els.playBtn.disabled = true;
 
     var seq = ++attemptSeq;
+    attemptContext = { seq: seq, speed: currentSpeed() };
     PitchDetect.startRecording({
       onAutoStop: function (trace) {
         handleTrace(trace);
@@ -839,30 +1077,17 @@
       els.recIndicator.hidden = false;
       els.recordBtn.disabled = false;
       els.recordBtn.textContent = 'Stop';
-    }).catch(function (err) {
-      isRecording = false;
-      recordingActive = false;
-      recordingWord = null;
-      els.recIndicator.hidden = true;
-      els.recordBtn.disabled = false;
-      els.recordBtn.textContent = 'Record';
-      els.nextBtn.disabled = false;
-      els.playBtn.disabled = playPermanentlyUnavailable;
-      if (err && err.type === 'permission-denied') {
-        els.micMessage.hidden = false;
-        els.micMessage.textContent = 'Microphone access is needed to practice pronunciation -- allow it and try again.';
-      } else {
-        els.micMessage.hidden = false;
-        els.micMessage.textContent = (err && err.message) || 'Could not start recording.';
-      }
-    });
+    }).catch(recordingFailed);
   }
 
   function setupRecording() {
     els.recordBtn.addEventListener('click', function () {
       if (isRecording) {
         var trace = PitchDetect.stopRecording();
-        handleTrace(trace);
+        if (karaokeSession && !karaokeSession.done) finishKaraoke(karaokeSession, trace);
+        else handleTrace(trace);
+      } else if (karaokeActive()) {
+        startKaraokeFlow();
       } else {
         startRecordingFlow();
       }
@@ -881,6 +1106,7 @@
 
       resetAttemptUI();
       var seq = ++attemptSeq;
+      attemptContext = { seq: seq, speed: currentSpeed() };
       coachWord = currentWord;
       els.uploadName.textContent = file.name;
       els.retryBtn.hidden = false;
@@ -1011,6 +1237,20 @@
     });
   }
 
+  function rateButtons() {
+    if (!els.settingRate) return [];
+    return Array.prototype.slice.call(els.settingRate.querySelectorAll('.segmented-btn'));
+  }
+
+  function syncRateButtons() {
+    var speed = currentSpeed();
+    rateButtons().forEach(function (btn) {
+      var active = Math.abs(Number(btn.dataset.value) - speed) < 1e-6;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-checked', active ? 'true' : 'false');
+    });
+  }
+
   function setupSettingsPanel() {
     els.btnSettings.addEventListener('click', openSettings);
     els.btnSettingsClose.addEventListener('click', closeSettings);
@@ -1059,6 +1299,22 @@
         // is regenerated on the next Play, and the accent it encodes is the
         // same either way, since the server imposes it from words.json
         // rather than taking whatever the voice would have guessed.
+      });
+    });
+
+    if (els.settingKaraoke) {
+      els.settingKaraoke.addEventListener('change', function () {
+        SettingsManager.set('karaoke', els.settingKaraoke.checked);
+      });
+    }
+
+    syncRateButtons();
+    rateButtons().forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        SettingsManager.set('speechRate', Number(btn.dataset.value));
+        syncRateButtons();
+        // Takes effect from the next Play / Record. A take already on screen
+        // keeps the verdict it was scored with, at the speed it was made at.
       });
     });
 

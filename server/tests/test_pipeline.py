@@ -397,6 +397,124 @@ def test_silence_is_reported_as_unclear_not_wrong() -> None:
     assert verdict.primary_error == "unclear_recording", verdict.summary_en
 
 
+KARAOKE_LEAD_IN = 1.0
+KARAOKE_TOLERANCE = 0.25
+
+
+def _karaoke_case(
+    *, silence_s: float = KARAOKE_LEAD_IN, rate: float = 1.0, cut_at_s: float | None = None
+) -> str:
+    """Classify a synthetic learner against a reference that spans 0.56 s."""
+    levels = synth.levels_for(2, 4)
+    moras = list(zip(["a", "o", "i", "o"], levels))
+    _, ref_bounds = synth.word(moras)
+    reference = _reference(ref_bounds, levels, accent_num=2)
+
+    samples, _ = synth.word(moras, silence_s=silence_s, rate=rate)
+    if cut_at_s is not None:
+        samples = samples[: int(cut_at_s * synth.SR)]
+    timing = score_mod.karaoke_timing(
+        reference, _features(samples), KARAOKE_LEAD_IN, KARAOKE_TOLERANCE
+    )
+    assert timing.expected_onset_s == KARAOKE_LEAD_IN
+    assert abs(timing.expected_end_s - (KARAOKE_LEAD_IN + 0.56)) < 1e-6
+    return timing.issue
+
+
+def test_karaoke_timing_classifies_each_issue() -> None:
+    assert _karaoke_case() == "none"
+    # Starting 0.6 s before the cue, and 0.6 s after it.
+    assert _karaoke_case(silence_s=0.4) == "early"
+    assert _karaoke_case(silence_s=1.6) == "late"
+    # Right start, but the speech runs long or finishes short.
+    assert _karaoke_case(rate=1.8) == "too_slow"
+    assert _karaoke_case(rate=0.4) == "too_fast"
+    # Recording ends while the learner is still speaking: reported as a
+    # cut-off rather than as a (meaningless) end offset.
+    assert _karaoke_case(cut_at_s=1.3) == "cut_off"
+    # A late start is also cut off -- it has to be, the bar ends on time --
+    # but the start is what the learner should fix, so it wins.
+    assert _karaoke_case(silence_s=1.6, cut_at_s=2.0) == "late"
+
+
+def test_karaoke_timing_reports_signed_offsets_and_tempo() -> None:
+    levels = synth.levels_for(2, 4)
+    moras = list(zip(["a", "o", "i", "o"], levels))
+    _, ref_bounds = synth.word(moras)
+    reference = _reference(ref_bounds, levels, accent_num=2)
+
+    samples, _ = synth.word(moras, silence_s=0.4, rate=1.5)
+    timing = score_mod.karaoke_timing(reference, _features(samples), 1.0, 0.25)
+    assert timing.onset_offset_s < -0.4, timing.onset_offset_s   # early is negative
+    assert timing.tempo_ratio is not None and 1.3 < timing.tempo_ratio < 1.7
+    assert timing.ran_past_end is False
+
+
+def _karaoke_evidence(*, lead_in: float, tolerance: float, rate: float = 1.0):
+    levels = synth.levels_for(2, 4)
+    moras = list(zip(["a", "o", "i", "o"], levels))
+    # The reference is always spoken at the normal pace; only the learner's
+    # rate varies, which is what makes a slow attempt run past the bar.
+    ref_samples, bounds = synth.word(moras, silence_s=0.6)
+    samples, _ = synth.word(moras, silence_s=0.6, rate=rate)
+    features = _features(samples)
+    reference = _reference(bounds, levels, accent_num=2)
+    result = align_mod.align(features, _features(ref_samples), bounds)
+    return score_mod.score(
+        word="test", reference=reference, learner=features, alignment=result,
+        karaoke=None if lead_in < 0 else (lead_in, tolerance),
+    )
+
+
+def test_karaoke_late_start_is_timing_feedback_not_a_pitch_error() -> None:
+    plain = _karaoke_evidence(lead_in=-1, tolerance=0.0)
+    assert plain.karaoke is None
+    baseline = templates.render(plain)
+    assert baseline.verdict == "correct" and baseline.primary_error == "none"
+
+    # Same audio, but the bar said to start at 0.0 s: the learner was ~0.6 s late.
+    late = _karaoke_evidence(lead_in=0.0, tolerance=0.2)
+    assert late.karaoke is not None and late.karaoke.issue == "late", late.karaoke
+    verdict = templates.render(late)
+    assert verdict.primary_error == "timing", verdict.primary_error
+    assert verdict.verdict == "close", verdict.verdict
+    assert [n.index for n in verdict.mora_notes] == [0], verdict.mora_notes
+    assert "late" in verdict.summary_en and "pitch matches" in verdict.summary_en
+    assert "遅" in verdict.summary_ja
+    assert "遅すぎ" in verdict.mora_notes[0].issue
+
+    # The pitch evidence itself is untouched by the karaoke context.
+    assert late.matched == plain.matched and late.max_deviation_semitones == plain.max_deviation_semitones
+
+
+def test_karaoke_end_issues_attach_to_the_last_scored_mora() -> None:
+    # Starting on cue (lead-in == the 0.6 s the audio starts at) but 1.8x slow.
+    slow = _karaoke_evidence(lead_in=0.6, tolerance=0.25, rate=1.8)
+    assert slow.karaoke is not None and slow.karaoke.issue == "too_slow", slow.karaoke
+    verdict = templates.render(slow)
+    assert verdict.primary_error == "timing"
+    assert verdict.mora_notes and verdict.mora_notes[-1].index == slow.moras[-1].index
+    assert "finished" in verdict.summary_en
+
+
+def test_karaoke_none_issue_changes_nothing() -> None:
+    plain = templates.render(_karaoke_evidence(lead_in=-1, tolerance=0.0))
+    on_cue = _karaoke_evidence(lead_in=0.6, tolerance=0.3)
+    assert on_cue.karaoke is not None and on_cue.karaoke.issue == "none", on_cue.karaoke
+    assert templates.render(on_cue) == plain
+
+
+def test_judge_prompt_mentions_karaoke_timing_only_when_present() -> None:
+    from server.agents.judge import _build_prompt
+
+    late = _karaoke_evidence(lead_in=0.0, tolerance=0.2)
+    prompt = _build_prompt(late, templates.render(late))
+    assert "Karaoke timing: onset +" in prompt and "issue=late" in prompt, prompt
+
+    plain = _karaoke_evidence(lead_in=-1, tolerance=0.0)
+    assert "Karaoke" not in _build_prompt(plain, templates.render(plain))
+
+
 def _main() -> int:
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
     failed = 0

@@ -27,12 +27,21 @@ var SettingsManager = (function () {
   // VOICEVOX Nemo lists; it is not a default worth attaching meaning to, and
   // matching it to the learner's own range is what actually matters (a large
   // pitch gap between learner and reference degrades the alignment).
+  // karaoke defaults to true, unlike coachEnabled: it changes how a take is
+  // recorded, not where it goes, and it only ever takes effect once the
+  // learner has already opted into the coach (it needs the reference's
+  // timing). A learner who turned the coach on gets the guided mode without
+  // hunting for a second switch, and can turn it off.
+  // speechRate defaults to 1.0, VOICEVOX's natural tempo. It drives both
+  // the reference's speedScale and every karaoke tolerance (js/karaoke.js).
   var DEFAULTS = {
     autoPlayReference: false,
     showContour: false,
     level: 'all',
     coachEnabled: false,
     voiceGender: 'female',
+    karaoke: true,
+    speechRate: 1.0,
   };
 
   function load() {

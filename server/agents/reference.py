@@ -41,9 +41,10 @@ log = logging.getLogger(__name__)
 class UnreadableReading(ValueError):
     """The reading could not be analysed into morae (not kana, or empty)."""
 
-# We drive the query ourselves so the mora timeline is predictable: speed 1.0
-# means the reported consonant_length/vowel_length are the durations actually
-# rendered, and mono output keeps the analysis stage from having to downmix.
+# We drive the query ourselves so the mora timeline is predictable: the query's
+# consonant_length/vowel_length are unscaled, so `_build_reference` divides them
+# by speedScale to get the durations actually rendered, and mono output keeps
+# the analysis stage from having to downmix.
 _OUTPUT_SAMPLE_RATE = 24000
 
 
@@ -58,18 +59,25 @@ class ReferenceAgent:
         self._engine = engine
         self._cache = cache
 
-    def cache_key(self, reading: str, accent_num: int, style_id: int, frame: str) -> str:
+    def cache_key(
+        self, reading: str, accent_num: int, style_id: int, frame: str,
+        speed: float = 1.0,
+    ) -> str:
         raw = "|".join([
             reading,
             str(accent_num),
             str(style_id),
             frame,
+            # Fixed-width so 1, 1.0 and 1.00 cannot become three entries for
+            # the same audio.
+            f"{speed:.2f}",
             self._engine.version or "unknown",
         ])
         return hashlib.sha1(raw.encode("utf-8")).hexdigest()
 
     async def build(
-        self, reading: str, accent_num: int, style_id: int, pos: str | None = None
+        self, reading: str, accent_num: int, style_id: int, pos: str | None = None,
+        speed: float = 1.0,
     ) -> ReferenceResult:
         """Synthesize the carrier sentence for `reading` at the Kanjium accent."""
         # Readiness first, because the cache key includes the engine version
@@ -79,7 +87,7 @@ class ReferenceAgent:
         await self._engine.ensure_ready()
 
         # The frame is part of what is synthesized, so it belongs in the key.
-        key = self.cache_key(reading, accent_num, style_id, frame_for(pos))
+        key = self.cache_key(reading, accent_num, style_id, frame_for(pos), speed)
 
         cached = self._cache.get(key)
         if cached is not None:
@@ -89,7 +97,7 @@ class ReferenceAgent:
         text = carrier_text(reading, pos)
         query = await self._engine.audio_query(text, style_id)
 
-        query["speedScale"] = 1.0
+        query["speedScale"] = speed
         query["outputStereo"] = False
         query["outputSamplingRate"] = _OUTPUT_SAMPLE_RATE
 
@@ -119,6 +127,7 @@ class ReferenceAgent:
             accent_num=accent_num,
             style_id=style_id,
             pos=pos,
+            speed=speed,
         )
 
         self._cache.put(key, json.loads(reference.model_dump_json()), wav)
@@ -179,6 +188,7 @@ def _build_reference(
     accent_num: int,
     style_id: int,
     pos: str | None = None,
+    speed: float = 1.0,
 ) -> Reference:
     """Derive per-mora ground truth and timing from the finished query."""
     moras: list[dict[str, Any]] = []
@@ -197,7 +207,12 @@ def _build_reference(
     # The synthesized waveform opens with prePhonemeLength seconds of
     # silence, so the mora timeline is offset by it. Without this every mora
     # boundary would be early by ~0.1s, which at a 10ms hop is ten frames.
-    cursor = float(query.get("prePhonemeLength", 0.0))
+    #
+    # Every length the query reports is unscaled: the engine applies
+    # speedScale last, dividing the pre/post silence, pause moras and each
+    # phoneme alike. So all of them are divided here, or every boundary after
+    # the first would describe a rendering that never happened.
+    cursor = float(query.get("prePhonemeLength", 0.0)) / speed
 
     # The contour the engine intends, normalised the same way the learner's
     # is. `mora.pitch` is natural-log Hz -- verified against a live engine,
@@ -210,8 +225,8 @@ def _build_reference(
     for index, mora in enumerate(moras):
         consonant = mora.get("consonant")
         vowel = mora["vowel"]
-        consonant_length = float(mora.get("consonant_length") or 0.0)
-        duration = consonant_length + float(mora["vowel_length"])
+        consonant_length = float(mora.get("consonant_length") or 0.0) / speed
+        duration = consonant_length + float(mora["vowel_length"]) / speed
         start, end = cursor, cursor + duration
         vowel_start = start + consonant_length
         cursor = end
@@ -245,7 +260,7 @@ def _build_reference(
             len(out), scored, reading,
         )
 
-    duration = cursor + float(query.get("postPhonemeLength", 0.0))
+    duration = cursor + float(query.get("postPhonemeLength", 0.0)) / speed
     return Reference(
         reading=reading,
         carrier_text=carrier_text(reading, pos),
@@ -255,5 +270,6 @@ def _build_reference(
         scored_moras=scored,
         moras=out,
         duration_s=duration,
+        speed=speed,
         approximated=approximated,
     )

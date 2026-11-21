@@ -1,0 +1,301 @@
+# onchou — karaoke mode and speech rate — Design
+
+Extends `docs/superpowers/specs/2026-09-16-onchou-tts-coach-design.md`. The
+karaoke mode exists only alongside the coach, because it is paced by the
+VOICEVOX reference's per-mora timing, which a browser voice never reports.
+The static app is unchanged when there is no coach.
+
+## Problem
+
+The coach judges a take after it ends. Two things it cannot do from there:
+
+1. **Make the learner read the kana.** A learner who knows the word recites
+   it from memory, often in their own rhythm, so the attempt measures recall
+   rather than the pitch pattern being taught.
+2. **Show the error while it is happening.** "The step from ま to ご is
+   2 semitones off" arrives a second later as a sentence. By then the learner
+   no longer remembers what their voice did on ご.
+
+## What it does
+
+With the coach and the karaoke setting both on, Record starts a guided take:
+
+```
+recording:  |-- count-in --|-- tol --|====== reference speech ======|-- tol --|
+karaoke t:                 -tol      0                              span     span+tol
+```
+
+- A **count-in** (3 beats) gives the learner time to look up from the button.
+- A **lyric line** shows the carrier sentence's hiragana, large, with the
+  mora currently due highlighted. The kanji is dimmed for the take.
+- A **pitch lane** draws one bar per mora at the reference's own pitch
+  (`rel_semitones`), as tall as the hit tolerance. Each hop of the learner's
+  live pitch paints its slice of the bar green or red as it is spoken, and is
+  drawn as a dot. A devoiced mora is a dashed outline: it carries no pitch.
+- A **time bar** runs from `−tolerance` to the reference's end
+  `+ tolerance`. The recording stops by itself at the end of it.
+
+The take is then submitted to `/api/attempt` exactly like an ordinary
+recording, with the cue position added, so the coach's verdict and feedback
+remain authoritative. The karaoke adds its own result line on top, with the
+on-target percentage, the syllables matched and the timing.
+
+The karaoke is silent. Playing the reference during the take would put it
+into the microphone, which is the corruption `startRecordingFlow` already
+guards against. The learner listens with Play first, then reads along.
+
+## Speech rate
+
+A new setting offers 0.75×, 0.9×, 1.0× and 1.2×. It is VOICEVOX's
+`speedScale`, sent as `speed` on `/api/reference`, `/api/reference/detail`
+and `/api/attempt`. The server validates 0.5–2.0 and snaps to 0.05, because
+speed is part of the disk cache key. The client omits `speed` at 1.0, so
+existing cached reference URLs stay valid.
+
+VOICEVOX reports unscaled phoneme lengths and applies `speedScale` last, to
+every length, including the pre- and post-phoneme silence. `_build_reference`
+therefore divides all of them by `speed`. Without that, every mora boundary
+describes audio that was never rendered. `test_live_engine.py` checks this
+against a real engine, and it passed against
+`voicevox_nemo_engine:cpu-latest` on 2026-11-22.
+
+In the same session, the engine's own audio was fed back as a karaoke take
+at 0.75×, 1.0× and 1.2×, for さくらです, あのひとです, たべるから and ねこです.
+It was padded with silence the way the browser records, with the count-in
+and tolerance before it and tolerance after. All 12 takes came back
+`correct`, with no timing issue. Onset and end offsets were within 0.12 s,
+against tolerances of 0.42–0.67 s, and DTW alignment held at every speed.
+
+**Every tolerance is a duration, so each one scales with 1/speed.** At
+0.75× the learner says every mora 1.33× longer. Holding them to the 1.0×
+slack would penalise exactly the slowed-down practice the setting exists for.
+
+| Tolerance | At 1.0× | Scales |
+|---|---|---|
+| Bar margin either side of the speech | 0.50 s | ÷ speed |
+| Hop-to-mora slack | 0.12 s, capped at 35% of the mora | ÷ speed |
+| Count-in | 3 × 0.5 s | ÷ speed |
+| Pitch | 2.0 st | no; same as the server's `MATCH_TOLERANCE_SEMITONES` |
+
+## Live scoring: steps, not levels
+
+The first implementation matched each hop's level against the bar, after
+removing a running median offset between the two voices. Run in Chrome with
+a synthetic voice, **a completely flat reading of a 4-semitone fall scored
+100%**: the median offset lands halfway down the fall, which puts both halves
+exactly 2 st from their bars. This is the same trap the coach design
+describes for median normalisation, and the fix is the same: judge **steps**.
+
+A hop in mora *k* is compared with the learner's own level on the last
+earlier mora that carries pitch, which is the running median of the hops
+heard there, plus the reference's step between the two. Devoiced morae are
+skipped on both sides, as the server's `_deltas` does. The first pitched mora
+has nothing before it, so it is placed by a running offset and cannot fail on
+its own.
+
+Two details exist because the browser test caught them:
+
+- **The slack must not compare a mora with itself.** A hop near the end of
+  mora *k* may be judged against mora *k+1*. That candidate is anchored on
+  the mora before *k*, not on *k*, because anchoring on *k* makes a flat
+  contour always match.
+- **The slack is capped at 35% of the mora.** A fixed 120 ms is most of a
+  short mora. Letting a hop match its neighbour's pitch for most of the mora
+  hides the error this mode exists to show.
+
+Octave errors, which YIN-family trackers produce on creaky voices, are folded
+back to within ±9 st. A real accent step is a few semitones.
+
+The result line reports the hop percentage and the syllables matched, and is
+coloured green only when no judged syllable missed. A missed drop is one short
+mora, so a hop percentage alone still read about 80% on a flat reading.
+
+## Timing feedback
+
+The client sends `karaokeLeadInS`, where reference speech was cued in the
+recording, and `karaokeToleranceS`. The lead-in includes the measured gap
+between the MediaRecorder's start and the tap's frame zero. The server adds
+`evidence.karaoke` (`KaraokeTiming`): the onset and end offsets, the tempo
+ratio, whether speech ran past the bar, and one `issue`.
+
+Both sides classify in the same order: **early → late → cut_off → too_slow
+→ too_fast**. The onset comes first because it is usually the cause. A start
+later than the tolerance necessarily runs past the end of the bar, and
+checking `cut_off` first reported the symptom instead of what to fix.
+
+The client compares the end of voicing with the end of the last mora that
+carries pitch. A final devoiced す is whispered and never heard by the
+tracker, so comparing with the sentence end would call every correct です
+"too fast". The server measures energy at −40 dB, which does include the
+whispered mora, so it compares with the full span.
+
+A timing issue becomes a note and, when pitch and devoicing are fine, the
+primary error `timing`. Pitch still outranks it, and it never makes a
+verdict `wrong`.
+
+## Real-time pitch: aubio in `third-party/`
+
+Three backends were considered: aubio, an ONNX model (CREPE or similar), and
+Performous.
+
+- **aubio** via `aubiojs`, a 200 KB single-file WebAssembly build that runs
+  in the browser with no server round trip. **Chosen.**
+- **ONNX** would need onnxruntime-web, several MB of WebAssembly, plus a
+  model, for a 2-semitone tolerance that YIN already meets.
+- **Performous** is a C++ desktop game. Its pitch code would have to be
+  ported, and it is GPL as well.
+
+Running it on a server was ruled out: a round trip per hop to a sleeping free
+Space cannot keep up with a live cursor.
+
+`js/pcm-tap-worklet.js` streams every microphone sample to the main thread.
+`js/live-pitch.js` runs aubio's `yinfast` on each 10.7 ms hop. Frame times
+come from the sample count, so a busy main thread delays frames but never
+shifts them. `PitchDetect.startRecording` takes the tracker as an option and
+otherwise behaves exactly as before. The fallbacks are ScriptProcessor, then
+the old AnalyserNode polling. Without aubio, it uses PitchDetect's own
+autocorrelation estimator.
+
+aubio's default method, `yinfft`, reports a confidence of 0 on every input
+in this build, so it cannot separate voice from noise. The measurements are
+in `third-party/aubiojs/NOTICE.md`.
+
+**Licence.** aubio is GPL-3.0-or-later, so shipping the WebAssembly to
+browsers distributes GPL code. onchou has no declared licence. Whether that
+is acceptable is the project owner's call. Deleting `third-party/aubiojs/`
+makes every tracker use the fallback with no other change. The Chrome test
+below confirms the fallback still flags a missed drop.
+
+## Verification
+
+- `js/__tests__/karaoke-test.js`: timeline and tolerance scaling; a faithful
+  imitation in another key scores 100%; a flat reading misses exactly the
+  step mora; octave folding; each timing issue; the same lateness forgiven at
+  0.75×.
+- `js/__tests__/live-pitch-test.js`: both backends track a 150→220 Hz step
+  within 0.5 st, report silence as unvoiced, and time frames by sample count.
+  aubio rejects white noise.
+- Server: `test_reference.py` (speed scaling, cache keys), `test_pipeline.py`
+  (timing classification, notes, verdict), `test_api.py` (validation),
+  `test_live_engine.py` (speed against a real engine; skips without one,
+  10/10 passed against a live engine).
+- In Chrome, with a synthetic voice as the microphone and a mock coach:
+  - Correct speech scored 100% at both 1.0× and 0.75×.
+  - A flat reading turned exactly the drop syllable red.
+  - The take auto-stopped, sent the right `speed`, lead-in and tolerance,
+    and rendered the coach verdict.
+  - Stopping early worked, light and dark modes worked, and the
+    no-WebAssembly fallback worked.
+  - Not yet tested with a real voice on a real microphone, or on a phone.
+
+## Non-goals
+
+- **Karaoke without the coach.** The reference timing and contour come from
+  VOICEVOX. A browser voice has neither.
+- **Replacing the coach's verdict.** The live colouring is guidance. The
+  server's step comparison, alignment and devoicing check remain the verdict.
+
+## Addendum, same day: frames, word classes, scoring and alignment
+
+### Verbs use 〜こと, and every word carries a `wordClass`
+
+The verb frame is now 〜こと (食べること), not 〜から. The coach design
+rejected こと because the engine's raw analysis puts it in a second accent
+phrase. But `_merge_accent_phrases` collapses the query into one phrase
+before the accent is imposed, so the split never reaches the audio.
+
+It was measured on the live engine in two ways:
+- **Separation.** Over 16 verbs (8 heiban, 8 accented), how far apart heiban
+  and odaka renderings sit on the scored mora.
+- **False alarms.** Over all 278 verbs, the engine's own audio fed back as
+  the learner. Any pitch error is a false alarm, since that audio is a
+  perfect imitation.
+
+| Frame | Separation (median) | False alarms at 1.0× | False alarms at 0.75× |
+|---|---|---|---|
+| から | 2.12 st (0.63–2.88) | 6/278 (2.2%) | 7/278 (2.5%) |
+| こと | 1.77 st (0.49–2.56) | 15/278 (5.4%) | 14/278 (5.0%) |
+
+**こと is not free.** It costs about 17% of the separation on the hardest
+pair and roughly doubles the false "accent misplaced" verdicts, for example
+on かけあうこと and よぶこと. The 16-verb sample alone had shown none, which is
+why the full run was needed. It was chosen for sounding like real speech
+(〜することが好き). Going back is a one-word change in `server/accent.py` and
+`js/coach.js`.
+
+`tools/annotate-pos.py` now writes a `wordClass` per word: noun, verb-u,
+verb-ru, verb-irr, adj-i, adj-na, adj-pre, adv or expr. It derives `pos`, the
+frame key, from that class: verb, prenominal or other. Four words changed
+frame, and all four were ungrammatical before:
+- 含まれる and 知らせる are passive and causative verbs, which the tagger had
+  ended on an auxiliary.
+- 大きな and 小さな are prenominal (連体詞), and 「大きなです」 is not
+  Japanese. They now get こと.
+
+### The carrier frame is drawn but not scored
+
+The target diagram, in coach mode, and the karaoke show the whole sentence's
+pitch, with kana under the diagram's dots. Only the word and the frame's
+first mora are judged. That mora is the only place heiban and odaka differ.
+The rest of the frame (the す of です, the と of こと) is faded and dashed, has
+no green or red, and never counts.
+
+### The score is over every scored mora
+
+Earlier, the score covered only syllables that had judged hops, so a take
+stopped after the first syllable read "100% (1/1)". Now:
+- Every scored mora with a pitch target gets a verdict.
+- A mora with too little voice is a miss.
+- The score is morae hit out of all of them.
+
+The result is green only when no scored mora missed.
+
+### Judging on the reference's timeline
+
+In Chrome, using the real engine's voice as the microphone, a correct
+reading started about 0.15 s off scored 1 of 4. That offset is inside the
+timing tolerance and normal for someone reading along, and the coach scored
+the same take 4 of 4. Each hop was being judged against whichever bar was
+under it in real time. The karaoke now aligns the take the way the coach
+does before comparing:
+
+- **Start shift.** The start is the first sustained voicing. It is measured
+  from the vowel when the first consonant is voiceless, since the tracker
+  can't hear the t of た. The take is shifted by that amount, capped at the
+  tolerance.
+- **Stretch only for a clear pace difference.** The end anchor is weaker
+  because a voice trails off at the end of a sentence. On the engine's own
+  たべること, that alone read as a 10% pace difference, and stretching by it
+  pushed こ out of its window. The take is stretched only when the paces
+  differ by more than 15%.
+- **Outlier hops dropped first.** Hops more than 7 st from the take's own
+  median are removed before alignment. In Chrome, five hops about 10 st low
+  at the onset of た set the start 0.1 s early.
+- **Live view uses the same judgement.** It redraws from a snapshot of it
+  every 50 ms, aligned by start only because the end isn't known yet.
+  Earlier, a cruder live pass showed two red syllables on a correct reading
+  that the final result then turned green.
+
+Timing feedback still uses the raw times.
+
+**Tried and reverted:** requesting the microphone without the browser's
+noise suppression, echo cancellation and gain control. The live tracker
+liked it, but the same stream is what the coach receives. Without noise
+suppression, the quiet tail after the speech survived the server's −40 dB
+trim. The take then looked 1.3× longer than the model, and the coach
+rejected the alignment for both a correct and a wrong reading.
+
+**Result, real engine, exact timing:**
+
+| Word | Correct accent | Wrong accent |
+|---|---|---|
+| たまご | 100% | 75% (said heiban) |
+| さくら | 100% | 75% (said odaka) |
+| ねこ | 100% | 33% (said heiban) |
+| たべる | 100% | 75% (said heiban) |
+| おとうと | 100% | 80% (said heiban) |
+| あのひと | 100% | not tested |
+
+In Chrome with the fake microphone, たまご scored 4/4 when correct and 3/4
+when flat, and the coach agreed both times. The README's step-by-step
+screenshots come from those runs.

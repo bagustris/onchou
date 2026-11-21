@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import re
 from contextlib import asynccontextmanager
 
@@ -147,6 +148,39 @@ def _validated_pos(pos: str) -> str:
     return pos
 
 
+_MIN_SPEED, _MAX_SPEED = 0.5, 2.0
+
+
+def _validated_speed(speed: float) -> float:
+    if not math.isfinite(speed) or not _MIN_SPEED <= speed <= _MAX_SPEED:
+        raise HTTPException(
+            status_code=422,
+            detail=f"speed must be between {_MIN_SPEED} and {_MAX_SPEED}",
+        )
+    # Snapped because speed is part of the disk cache key: an arbitrary float
+    # would let one client fill the cache with near-identical syntheses.
+    return round(speed * 20) / 20
+
+
+def _validated_karaoke(
+    lead_in_s: float | None, tolerance_s: float | None
+) -> tuple[float, float] | None:
+    if lead_in_s is None and tolerance_s is None:
+        return None
+    if lead_in_s is None or tolerance_s is None:
+        raise HTTPException(
+            status_code=422,
+            detail="karaokeLeadInS and karaokeToleranceS must be sent together",
+        )
+    if not (math.isfinite(lead_in_s) and 0.0 <= lead_in_s <= 10.0):
+        raise HTTPException(status_code=422, detail="karaokeLeadInS must be between 0 and 10")
+    if not (math.isfinite(tolerance_s) and 0.0 < tolerance_s <= 3.0):
+        raise HTTPException(
+            status_code=422, detail="karaokeToleranceS must be above 0 and at most 3"
+        )
+    return lead_in_s, tolerance_s
+
+
 async def _resolve_style(style_id: int | None) -> int:
     """Turn an omitted or unknown style into a real Nemo talk style.
 
@@ -185,7 +219,8 @@ async def voices() -> dict:
 
 @app.get("/api/reference")
 async def reference(
-    reading: str, accentNum: int, styleId: int | None = None, pos: str = "other"
+    reading: str, accentNum: int, styleId: int | None = None, pos: str = "other",
+    speed: float = 1.0,
 ) -> Response:
     """Reference audio for one word. Returns WAV with the ground truth in headers.
 
@@ -196,11 +231,14 @@ async def reference(
     reading = _validated_reading(reading)
     accentNum = _validated_accent(accentNum, reading)
     pos = _validated_pos(pos)
+    speed = _validated_speed(speed)
     styleId = await _resolve_style(styleId)
 
     orchestrator: Orchestrator = app.state.orchestrator
     try:
-        result = await orchestrator.reference_for(reading, accentNum, styleId, pos)
+        result = await orchestrator.reference_for(
+            reading, accentNum, styleId, pos, speed
+        )
     except UnreadableReading as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except EngineUnavailable as exc:
@@ -232,17 +270,21 @@ async def reference(
 
 @app.get("/api/reference/detail")
 async def reference_detail(
-    reading: str, accentNum: int, styleId: int | None = None, pos: str = "other"
+    reading: str, accentNum: int, styleId: int | None = None, pos: str = "other",
+    speed: float = 1.0,
 ) -> dict:
     """The same ground truth as JSON, for clients that want it without the audio."""
     reading = _validated_reading(reading)
     accentNum = _validated_accent(accentNum, reading)
     pos = _validated_pos(pos)
+    speed = _validated_speed(speed)
     styleId = await _resolve_style(styleId)
 
     orchestrator: Orchestrator = app.state.orchestrator
     try:
-        result = await orchestrator.reference_for(reading, accentNum, styleId, pos)
+        result = await orchestrator.reference_for(
+            reading, accentNum, styleId, pos, speed
+        )
     except UnreadableReading as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except EngineUnavailable as exc:
@@ -258,6 +300,9 @@ async def attempt(
     accentNum: int = Form(...),
     styleId: int | None = Form(None),
     pos: str = Form("other"),
+    speed: float = Form(1.0),
+    karaokeLeadInS: float | None = Form(None),
+    karaokeToleranceS: float | None = Form(None),
 ) -> AttemptResponse:
     """Score one recorded or uploaded attempt."""
     # Read one byte past the limit rather than the whole upload: `read()` with
@@ -275,13 +320,15 @@ async def attempt(
     reading = _validated_reading(reading)
     accentNum = _validated_accent(accentNum, reading)
     pos = _validated_pos(pos)
+    speed = _validated_speed(speed)
+    karaoke = _validated_karaoke(karaokeLeadInS, karaokeToleranceS)
     styleId = await _resolve_style(styleId)
 
     orchestrator: Orchestrator = app.state.orchestrator
     try:
         return await orchestrator.attempt(
             word=word, reading=reading, accent_num=accentNum,
-            style_id=styleId, audio=data, pos=pos,
+            style_id=styleId, audio=data, pos=pos, speed=speed, karaoke=karaoke,
         )
     except (AudioDecodeError, UnreadableReading) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc

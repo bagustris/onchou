@@ -21,12 +21,17 @@ the learner's mic input, extracts an F0 contour client-side (no ML model,
 no server), and compares the resulting per-mora high/low pattern against
 the word's known target pattern.
 
-The authoritative design contract is split across two specs — read both
+The authoritative design contract is split across three specs — read them
 before making structural changes; this file is a short pointer, not a
 substitute:
 
 - `docs/superpowers/specs/2026-09-04-onchou-pitch-accent-trainer-design.md`
   for the static app. Still authoritative for everything the browser does.
+- `docs/superpowers/specs/2026-11-22-onchou-karaoke-design.md` for the
+  coach-only karaoke mode and the speech-rate setting: why live scoring
+  compares steps rather than levels, why every time tolerance scales with
+  1/speed, and why aubio lives in `third-party/` (and what its GPL licence
+  means).
 - `docs/superpowers/specs/2026-09-16-onchou-tts-coach-design.md` for the
   optional server-side coach. **This one deliberately retires the older
   spec's "staying serverless is a hard requirement" constraint**, which now
@@ -172,6 +177,36 @@ dependency order, each an IIFE-scoped global:
    `Blob` arrival: object URLs are revoked and the sequence bumped on every
    word change/Retry/Record, so a late `Blob` can't be offered as playback
    of an attempt already cleared.
+
+9. `js/live-pitch.js` (`LivePitch`) — streaming F0 tracker for the karaoke
+   mode: aubio's `yinfast` (WebAssembly, lazily loaded from
+   `third-party/aubiojs/`) on every 10.7 ms hop, with PitchDetect's own
+   estimator as the silent fallback. Pure and Node-tested against both
+   backends. Fed by `js/pcm-tap-worklet.js`, an AudioWorklet that streams
+   every mic sample (loaded via `audioWorklet.addModule`, never a script
+   tag). `PitchDetect.startRecording` takes `opts.tracker` / `opts.onFrame` /
+   `opts.maxDurationMs` for this; without them it behaves exactly as before.
+10. `js/karaoke.js` (`Karaoke`) — the karaoke timeline (count-in, then a
+    time bar from −tolerance to the reference's end + tolerance, all
+    durations ÷ speed), the live hop scorer (step-based, same 2.0 st
+    tolerance as the server), and a canvas/DOM view. Timeline and scorer are
+    pure and tested; `createView` is browser-verified. `app.js` runs a take
+    with it when `karaokeActive()`: coach on, `karaoke` setting on. The
+    scorer judges each take on the reference's timeline (start-shifted live,
+    start+end aligned at the end, outlier hops dropped first); only the word
+    and the frame's first mora are scored, and every one of them counts,
+    reached or not. Read the karaoke spec's addendum before changing any of
+    that -- each piece exists because a real-browser run failed without it.
+
+`data/words.json` entries carry `wordClass` (noun, verb-u, verb-ru,
+verb-irr, adj-i, adj-na, adj-pre, adv, expr) and `pos`, the carrier-frame
+key derived from it (verb/prenominal -> 〜こと, other -> 〜です). Both come
+from `tools/annotate-pos.py`; fix tagger mistakes in its `OVERRIDES`, never
+by hand in the JSON.
+
+`third-party/` holds vendored runtime libraries, each with its licence files
+and a `NOTICE.md` (version, SHA-256, provenance). Nothing in it is required:
+every caller falls back when it fails to load.
 
 `tutorial/index.html` is a static prose page (linked from the settings
 About block, served at `/onchou/tutorial`) explaining moras, the accent

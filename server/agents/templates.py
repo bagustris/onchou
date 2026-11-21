@@ -89,7 +89,7 @@ def render(evidence: Evidence) -> Verdict:
         # The drop would have to land on a devoiced mora, so F0 cannot show
         # it either way. Report what *is* measurable and say plainly that the
         # accent could not be checked, rather than inventing a verdict.
-        notes = devoicing_notes + _timing_notes(evidence)
+        notes = devoicing_notes + _timing_notes(evidence) + _karaoke_notes(evidence)
         return Verdict(
             verdict="close",
             primary_error="not_measurable",
@@ -142,6 +142,7 @@ def render(evidence: Evidence) -> Verdict:
     notes.extend(_accent_notes(evidence))
     notes.extend(devoicing_notes)
     notes.extend(_timing_notes(evidence))
+    notes.extend(_karaoke_notes(evidence))
 
     primary = _primary_error(evidence, accent_ok, devoicing_notes)
     verdict = _verdict_word(evidence, accent_ok, primary)
@@ -238,7 +239,7 @@ def _primary_error(evidence: Evidence, accent_ok: bool, devoicing_notes: list[Mo
         return "accent_place"
     if devoicing_notes:
         return "devoicing"
-    if _timing_notes(evidence):
+    if _timing_notes(evidence) or _karaoke_notes(evidence):
         return "timing"
     return "none"
 
@@ -335,6 +336,110 @@ def _timing_notes(evidence: Evidence) -> list[MoraNote]:
     return notes
 
 
+def _karaoke_issue(evidence: Evidence) -> str | None:
+    karaoke = evidence.karaoke
+    if karaoke is None or karaoke.issue == "none":
+        return None
+    return karaoke.issue
+
+
+def _karaoke_notes(evidence: Evidence) -> list[MoraNote]:
+    """One note when the learner missed the karaoke time bar.
+
+    Early and late are about where speech began, so they hang on the first
+    mora; the rest describe the end or the pace and hang on the last judged
+    mora, which is where the learner would feel it.
+    """
+    issue = _karaoke_issue(evidence)
+    if issue is None or not evidence.moras:
+        return []
+    karaoke = evidence.karaoke
+    assert karaoke is not None
+
+    if issue == "early":
+        return [MoraNote(
+            index=0,
+            issue=f"始めるのが早すぎます（約{abs(karaoke.onset_offset_s):.1f}秒）。",
+            advice="カーソルが最初の音に来てから話し始め、バーに合わせて言ってみましょう。",
+        )]
+    if issue == "late":
+        return [MoraNote(
+            index=0,
+            issue=f"始めるのが遅すぎます（約{abs(karaoke.onset_offset_s):.1f}秒）。",
+            advice="カーソルが最初の音に来たらすぐ話し始め、バーに合わせて言ってみましょう。",
+        )]
+
+    last = evidence.moras[-1].index
+    if issue == "too_slow":
+        return [MoraNote(
+            index=last,
+            issue=f"バーより約{abs(karaoke.end_offset_s):.1f}秒遅く終わっています。",
+            advice="お手本の速さに合わせて、もう少しテンポよく言ってみましょう。",
+        )]
+    if issue == "too_fast":
+        return [MoraNote(
+            index=last,
+            issue=f"バーより約{abs(karaoke.end_offset_s):.1f}秒早く終わっています。",
+            advice="バーの動きに合わせて、もう少しゆっくり言ってみましょう。",
+        )]
+    return [MoraNote(
+        index=last,
+        issue="録音が終わるまで話し続けていました。",
+        advice="バーの終わりまでに言い終えるよう、始めるタイミングと速さを合わせてみましょう。",
+    )]
+
+
+def _karaoke_summary_ja(evidence: Evidence) -> str:
+    karaoke = evidence.karaoke
+    assert karaoke is not None
+    target = _TYPE_JA.get(evidence.target_accent_type, "")
+    score = f"{evidence.matched}/{evidence.total}拍一致"
+    head = f"高さはお手本どおりです（{target}・{score}）。"
+    issue = karaoke.issue
+    if issue == "early":
+        return head + f"始めるのが約{abs(karaoke.onset_offset_s):.1f}秒早すぎました。カーソルが最初の音に来てから始めましょう。"
+    if issue == "late":
+        return head + f"始めるのが約{abs(karaoke.onset_offset_s):.1f}秒遅すぎました。カーソルが最初の音に来たらすぐ始めましょう。"
+    if issue == "too_slow":
+        return head + f"バーより約{abs(karaoke.end_offset_s):.1f}秒遅く終わりました。もう少しテンポよく言いましょう。"
+    if issue == "too_fast":
+        return head + f"バーより約{abs(karaoke.end_offset_s):.1f}秒早く終わりました。もう少しゆっくり言いましょう。"
+    return head + "録音が終わるまで話し続けていました。バーに合わせて始めて、終わりまでに言い終えましょう。"
+
+
+def _karaoke_summary_en(evidence: Evidence) -> str:
+    karaoke = evidence.karaoke
+    assert karaoke is not None
+    target = _TYPE_EN.get(evidence.target_accent_type, "")
+    score = f"{evidence.matched} of {evidence.total} morae matched"
+    head = f"Your pitch matches the model ({target}, {score}). "
+    issue = karaoke.issue
+    if issue == "early":
+        return head + (
+            f"You started about {abs(karaoke.onset_offset_s):.1f} s early "
+            "— wait until the cursor reaches the first syllable."
+        )
+    if issue == "late":
+        return head + (
+            f"You started about {abs(karaoke.onset_offset_s):.1f} s late "
+            "— begin when the cursor reaches the first syllable."
+        )
+    if issue == "too_slow":
+        return head + (
+            f"You finished about {abs(karaoke.end_offset_s):.1f} s after the bar "
+            "— speak a little quicker to keep up with the cursor."
+        )
+    if issue == "too_fast":
+        return head + (
+            f"You finished about {abs(karaoke.end_offset_s):.1f} s before the bar "
+            "— slow down a little to stay with the cursor."
+        )
+    return head + (
+        "You were still speaking when the recording ended "
+        "— start with the cursor and finish before the bar does."
+    )
+
+
 def _summary_ja(evidence: Evidence, accent_ok: bool, primary: str) -> str:
     """Japanese summary.
 
@@ -349,6 +454,8 @@ def _summary_ja(evidence: Evidence, accent_ok: bool, primary: str) -> str:
         return f"お手本とほぼ同じ高さで言えています（{target}・{score}）。"
     if accent_ok and primary == "devoicing":
         return f"高さはお手本どおりです（{target}）。あとは母音の無声化を意識しましょう（{score}）。"
+    if accent_ok and primary == "timing" and _karaoke_issue(evidence):
+        return _karaoke_summary_ja(evidence)
     if accent_ok:
         return f"高さはお手本どおりです（{target}）。拍の長さをそろえるとより自然です（{score}）。"
 
@@ -372,6 +479,8 @@ def _summary_en(evidence: Evidence, accent_ok: bool, primary: str) -> str:
             f"Your pitch matches the model ({target}). Now work on devoicing "
             f"the marked vowel ({score})."
         )
+    if accent_ok and primary == "timing" and _karaoke_issue(evidence):
+        return _karaoke_summary_en(evidence)
     if accent_ok:
         return (
             f"Your pitch matches the model ({target}). Even out the mora "
