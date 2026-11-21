@@ -180,6 +180,15 @@ test('speed is sent only when it is not the default', () => {
   assert.strictEqual(Coach.speedParam(0), null);
 });
 
+test('the reference URL changes whenever the spoken frame does', () => {
+  // A cached reference is keyed by its URL. When the verb frame changed from
+  // から to こと, a URL without the frame kept serving the old audio.
+  const verb = new URLSearchParams(Coach.referenceUrl({ reading: 'つくる', accentNum: 2, pos: 'verb' }, 10005).split('?')[1]);
+  const noun = new URLSearchParams(Coach.referenceUrl({ reading: 'さくら', accentNum: 0, pos: 'other' }, 10005).split('?')[1]);
+  assert.strictEqual(verb.get('frame'), Coach.FRAMES.verb);
+  assert.strictEqual(noun.get('frame'), Coach.FRAMES.other);
+});
+
 test('referenceDetailUrl carries the same parameters as the audio', () => {
   const word = { reading: 'たべる', accentNum: 2, pos: 'verb' };
   const audio = Coach.referenceUrl(word, 10005, 1.2).split('?')[1];

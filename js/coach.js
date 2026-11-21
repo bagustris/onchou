@@ -83,6 +83,13 @@
     // against the new one, for the same parameters.
     var version = state.health && state.health.voicevox && state.health.voicevox.version;
     if (version) params.set('v', version);
+    // The frame text itself, for the same reason. `pos` alone does not pin
+    // what is synthesized: when the verb frame changed from から to こと, the
+    // URL stayed identical, and browsers kept playing the cached
+    // 「つくるから」 for a day while the screen asked for 「つくること」 and the
+    // server scored against it. The server ignores this parameter; it only
+    // makes the URL change whenever the spoken sentence does.
+    params.set('frame', frameFor(word.pos));
     var rate = speedParam(speed);
     if (rate) params.set('speed', rate);
     return params;
