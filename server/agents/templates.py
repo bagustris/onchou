@@ -266,9 +266,8 @@ def _verdict_word(evidence: Evidence, accent_ok: bool, primary: str) -> str:
 def _word_moras(evidence: Evidence) -> list:
     """The learner's morae for the word itself, without the carrier frame.
 
-    The frame's first mora is measured (it is in `evidence.moras`), but it is
-    always treated as correct: no note, timing or devoicing complaint is ever
-    raised on it. See the matching comment in score.py.
+    Used for timing and devoicing notes, which are about the word itself.
+    Pitch notes still cover the mora after the word -- see `_accent_notes`.
     """
     return [
         mora for mora, ref in zip(evidence.moras, evidence.reference)
@@ -284,7 +283,9 @@ def _accent_notes(evidence: Evidence) -> list[MoraNote]:
     see `render` for why that claim is not supportable from F0.
     """
     off = [
-        mora for mora in _word_moras(evidence)
+        # Includes the mora after the word: a wrong drop there is a real
+        # pitch error worth naming, even though that mora is not counted.
+        mora for mora in evidence.moras
         if mora.step_deviation_semitones is not None
         and abs(mora.step_deviation_semitones) > MATCH_TOLERANCE_SEMITONES
     ]

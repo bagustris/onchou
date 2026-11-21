@@ -330,3 +330,63 @@ move. With 〜こと they fell from 15/278 to 13/278, because they come from
 inside the word.
 
 To restore the old behaviour, check out `feat/karaoke`.
+
+## The middle option (branch `feat/karaoke-middle`)
+
+Chosen after the measurement above. Each mora in the sentence has one of
+three roles:
+
+| Role | Example | Judged (green/red, verdict, notes) | Counted in the score |
+|---|---|---|---|
+| The word | た ま ご | yes | yes |
+| The mora after the word | で, こ | yes | no |
+| The rest of the frame | す, と | no (always shown correct) | no |
+
+The count reads out of the word's own morae, as asked (たまご out of 3). A
+wrong drop after the word still turns that mora red. It also keeps the result
+from going green and adds 「で」の高さが違います to the karaoke line, and
+the coach still gives it as a pitch error. Detection matches `feat/karaoke`
+(measured below).
+
+## Why feat/karaoke still misses 31 of 122 wrong accents
+
+The same 40-word sample was run on the exact `feat/karaoke` code, in a
+separate worktree. In this test the "learner" is the engine saying the wrong
+accent. None of the misses came from a rejected alignment or an unmeasurable
+accent. They fall into two groups:
+
+**25 of 31: the model voice says the two accents almost the same.**
+`engine_sep` is the largest step difference between the engine's own
+renditions of the right and the wrong accent, from its per-mora pitch. For
+all 25 it is at or below the 2.0 st match tolerance (0.57–1.95 st), so there
+is no difference big enough to catch. This is the "known sensitivity limit"
+the coach design names, and it is mostly about odaka:
+
+| Pair (target → said) | Misses |
+|---|---|
+| odaka → heiban | 8 |
+| heiban → odaka | 6 |
+| nakadaka → odaka | 5 |
+| odaka → nakadaka | 3 |
+| odaka → atamadaka | 1 |
+| nakadaka → atamadaka | 1 |
+| nakadaka → nakadaka (other drop) | 1 |
+
+Examples: 川 said heiban (1.72 st apart), 押す said odaka (0.76 st), 用量
+said odaka (0.57 st). Two of the 25, both 靴, were reported as an unclear
+recording rather than a pitch error.
+
+**6 of 31: the engine does make a difference, but measurement shrinks it.**
+The engine's renditions differ by 2.27–2.96 st, just over the tolerance.
+After F0 tracking and alignment, the measured deviation is 1.13–2.0 st, just
+under it. Cases: 娘 and 足 said atamadaka, 六つ said nakadaka, 現金 with the
+drop one mora early, 模様 said odaka, and 数学 said nakadaka.
+
+What would help:
+- **Group 1 can't be fixed by scoring.** The test learner is the TTS, so a
+  human's wrong accent may well be more distinct than the engine's. That
+  needs real learner recordings to settle.
+- **Group 2 is sensitive to the tolerance.** At 1.5 st these 6 would
+  probably be caught. The coach design measured the 2.0 st point as 74%
+  caught with no false alarms, so any change has to be re-measured for false
+  alarms first.

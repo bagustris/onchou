@@ -556,10 +556,10 @@ def test_agreement_counts_every_word_mora_and_nothing_else() -> None:
         assert matched == expected + 1, (learner_devoiced, matched)
 
 
-def test_the_frame_mora_is_always_treated_as_correct() -> None:
+def test_the_frame_mora_is_judged_but_not_counted() -> None:
     """A heiban word (3 morae) plus its frame mora. Dropping on the frame
-    mora -- saying it odaka -- is not faulted and not counted; an error
-    inside the word still is."""
+    mora -- saying it odaka -- is still a pitch error, with a note on that
+    mora, but the count stays the word's 3/3."""
     vowels = ["a", "o", "i", "o"]
     ref_levels = ["L", "H", "H", "H"]
     ref_samples, ref_bounds = synth.word(list(zip(vowels, ref_levels)))
@@ -582,9 +582,12 @@ def test_the_frame_mora_is_always_treated_as_correct() -> None:
     evidence, verdict = judge(["L", "H", "H", "L"])   # odaka-style drop on the frame
     assert evidence.total == 3, evidence.total
     assert evidence.matched == 3, evidence.matched
+    assert verdict.primary_error in pitch_errors, verdict.primary_error
+    assert any(note.index == 3 for note in verdict.mora_notes), verdict.mora_notes
+
+    evidence, verdict = judge(["L", "H", "H", "H"])   # correct
+    assert evidence.matched == 3 and evidence.total == 3
     assert verdict.primary_error not in pitch_errors, verdict.primary_error
-    assert verdict.verdict != "wrong"
-    assert all(note.index != 3 for note in verdict.mora_notes), verdict.mora_notes
 
     evidence, verdict = judge(["L", "L", "H", "H"])   # wrong inside the word
     assert evidence.total == 3

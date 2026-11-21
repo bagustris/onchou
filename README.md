@@ -161,10 +161,14 @@ the karaoke's timing tolerances widen with it.
 
 #### 3. Listen to the model
 
-The target diagram shows the whole sentence you will say, with its kana. The
-solid dots are the word, and only the word is scored. The faded dashed part,
-here です, is drawn so you can see the whole sentence's pitch. It is always
-treated as correct and never counted. Press **▶ Play** to hear the model.
+The target diagram shows the whole sentence you will say, with its kana:
+- **Solid dots** are the word. They are judged and counted.
+- **The hollow dot** is the syllable right after the word, here で. It is
+  judged but not counted, because it is the only place heiban and odaka
+  differ.
+- **The faded dashed part**, here す, is never judged.
+
+Press **▶ Play** to hear the model.
 
 <img src="img/02-word-card.png" alt="Word card for 卵 with the target diagram たまごです" width="320">
 
@@ -191,9 +195,13 @@ The karaoke line gives how many of the word's syllables you got right, out of
 all of them, and your timing. たまご is always out of 3. Two right reads 2/3,
 never 2/2, and a syllable you never reached counts against you. A syllable
 that should be whispered (devoiced), or the small っ, is right when you keep it
-quiet. です and こと always show as correct and never count. Below it, the
-coach gives the detailed verdict, measured against the model after lining
-your recording up with it. **⇄ Compare** plays the model and then your take.
+quiet.
+
+The syllable after the word is still checked. If its pitch is wrong, it
+turns red and the line adds 「で」の高さが違います ("the pitch on で is off"),
+but the count stays out of 3. Below it, the coach gives the detailed verdict,
+measured against the model after lining your recording up with it.
+**⇄ Compare** plays the model and then your take.
 
 <img src="img/05-result.png" alt="Result: 100%, 3 of 3 morae, with the coach's verdict" width="320">
 
@@ -206,12 +214,20 @@ model falls. です stays green, because it is always treated as correct.
 
 <img src="img/06-mistake.png" alt="Result for a flat reading of ねこ: こ red, 1 of 2 morae" width="320">
 
-**Not every wrong accent shows up.** The frame is always treated as
-correct, but heiban and odaka differ only on the syllable after the word.
-The model voice also often lands a word's drop on that syllable. So some
-mistakes go unnoticed: たまご said flat, for example, scores 3/3. On a
-40-word test, the score and the coach caught 45% of wrong accents this way.
-Scoring the frame's first syllable caught 75%. See the karaoke design doc.
+A mistake can also sit just after the word. 卵 (たまご) said flat keeps its
+three syllables at the model's level, so the count reads 3/3. But the drop
+should land on で, and it doesn't, so で turns red, the karaoke line adds
+「で」の高さが違います, and the coach says the pitch stayed level where the
+model falls. The syllable after the word is checked, but it is not part of
+the count.
+
+<img src="img/07-after-word.png" alt="たまご said flat: 3 of 3 morae, but で red and flagged" width="320">
+
+**Not every wrong accent shows up.** On a 40-word test using the model voice
+said at the wrong accent, about 3 in 4 wrong accents were caught. Most of the
+misses are cases where the model voice itself says the two accents within
+2 semitones of each other, mainly heiban against odaka. The design doc lists
+all of them.
 
 ### What it adds
 
@@ -220,10 +236,9 @@ Scoring the frame's first syllable caught 75%. See the karaoke design doc.
   noun, verb-u, verb-ru, verb-irr, adj-i, adj-na, adj-pre, adv, expr). 肉 is
   practised as `にくです`, 食べる as `食べること` and 大きな as `大きなこと`,
   since `食べるです` and `大きなです` are not Japanese. Only the word is
-  scored. The frame is spoken so the prosody is natural, and it is always
-  treated as correct. **The trade-off:** heiban and odaka differ only on
-  the syllable after the word, so neither the score nor the verdict
-  tells those two apart. See the karaoke design doc for the measurements.
+  counted in the score. The syllable right after it is still judged, because
+  it is the only place heiban and odaka differ, and the rest of the frame is
+  spoken so the prosody is natural.
 - **VOICEVOX Nemo reference audio**, male or female, synthesized at the
   accent from `data/words.json` rather than at whatever the voice would have
   guessed.

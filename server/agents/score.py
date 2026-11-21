@@ -141,12 +141,13 @@ def score(
             devoiced=_devoicing_call(measure, ref_mora, asr, index),
         ))
 
-    # The carrier frame is always treated as correct (2026-11-22): its first
-    # mora is still measured and reported, but it never decides the verdict.
-    # That mora is the only place heiban and odaka differ, so the coach no
-    # longer faults that pair -- and no longer raises false alarms on it.
-    n_word = max(0, min(n_moras, reference.scored_moras - 1))
-    worst_index, max_deviation = _worst_deviation(moras[:n_word])
+    # The verdict is judged over the word AND the mora after it: that mora is
+    # the only place heiban and odaka differ, and where the engine often
+    # lands a word's drop. Treating it as always correct (tried on branch
+    # feat/karaoke-word-scoring) dropped wrong accents caught from 75% to 45%
+    # with no fewer false alarms. It is still left out of the COUNT -- see
+    # `_agreement`, which counts the word's morae only.
+    worst_index, max_deviation = _worst_deviation(moras)
 
     nucleus = _detect_nucleus(rel_for_nucleus)
 

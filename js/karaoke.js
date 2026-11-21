@@ -113,11 +113,16 @@
         voiceStart: (voicelessOnset ? vowelStart : m.start_s) - origin,
         rel: rel,
         devoiced: !!m.devoiced,
-        // Only the word's own morae are scored. The whole carrier frame --
-        // including its first mora, which the server still uses as evidence
-        // for the drop after the word -- is drawn as context and never
-        // counted: たまごです is scored out of 3.
-        scored: m.is_scored !== false && !m.is_particle,
+        // Three roles (2026-11-22, the "middle option"):
+        //   the word          judged (green/red) and COUNTED
+        //   the mora after it judged (green/red), NOT counted -- it is the
+        //                     only place heiban and odaka differ, and where
+        //                     the engine often lands a word's drop, so not
+        //                     judging it hid 40% of wrong accents
+        //   the rest of frame never judged, always shown correct ('given')
+        // So たまごです reads out of 3, while a wrong drop into で still shows.
+        scored: m.is_scored !== false,
+        counted: m.is_scored !== false && !m.is_particle,
         particle: !!m.is_particle,
       };
     });
@@ -505,9 +510,8 @@
       var misses = 0;
       var moras = timeline.moras.map(function (mora, i) {
         var counts = perMora[i];
-        // Only the word and the mora after it count toward the score, the
-        // same span the server judges. The rest of the carrier frame is still
-        // coloured live -- it is feedback -- but it is not the exercise.
+        // Hop totals over every judged mora (word + the mora after it), kept
+        // for diagnostics; the score itself is per mora, below.
         if (mora.scored) { hits += counts.hits; misses += counts.misses; }
         return {
           index: i,
@@ -515,6 +519,7 @@
           hits: counts.hits,
           misses: counts.misses,
           scored: mora.scored,
+          counted: mora.counted,
           status: moraStatus(counts, mora),
         };
       });
@@ -527,8 +532,11 @@
       // 100%. Devoiced morae have no pitch to judge and are left out.
       // Every scored mora is hit or miss, so this is always the word's mora
       // count: 2 of 3 right reads 2/3, never 2/2.
-      var judgedMoras = moras.filter(function (m) { return m.scored; });
+      var judgedMoras = moras.filter(function (m) { return m.counted; });
       var moraHits = judgedMoras.filter(function (m) { return m.status === 'hit'; }).length;
+      // The mora after the word: judged, not counted. Reported separately so
+      // a wrong drop after the word is still said, without changing 3/3.
+      var after = moras.filter(function (m) { return m.scored && !m.counted; })[0] || null;
       var anyVoice = frames.some(function (f) { return f.st !== null && f.status !== 'out'; });
       // Voice still present at the very end of the bar: the recording window
       // closed on speech. Same 60 ms margin the server uses.
@@ -545,6 +553,7 @@
         misses: misses,
         moraHits: moraHits,
         moraTotal: judgedMoras.length,
+        afterWord: after ? { kana: after.kana, status: after.status } : null,
         moras: moras,
         onsetS: onset === null ? null : round3(onset),
         endS: endS === null ? null : round3(endS),
@@ -598,8 +607,14 @@
     var moras = summary.moraTotal
       ? { ja: '（' + summary.moraHits + '/' + summary.moraTotal + '拍）', en: ' (' + summary.moraHits + ' of ' + summary.moraTotal + ' morae)' }
       : { ja: '', en: '' };
-    return '音程 ' + summary.score + '%' + moras.ja + ' ・ ' + timing.ja
-      + ' / pitch ' + summary.score + '% on target' + moras.en + ', ' + timing.en;
+    // The mora after the word is not in the count, so a miss there is said
+    // in words -- otherwise "3/3" would hide a wrong drop after the word.
+    var after = summary.afterWord && summary.afterWord.status === 'miss'
+      ? { ja: ' ・ 「' + summary.afterWord.kana + '」の高さが違います',
+          en: '; the pitch on ' + summary.afterWord.kana + ' after the word is off' }
+      : { ja: '', en: '' };
+    return '音程 ' + summary.score + '%' + moras.ja + after.ja + ' ・ ' + timing.ja
+      + ' / pitch ' + summary.score + '% on target' + moras.en + after.en + ', ' + timing.en;
   }
 
   // 'good' only when no judged syllable missed: colouring a missed accent
@@ -607,7 +622,8 @@
   // directly above it.
   function grade(summary) {
     if (!summary || summary.score === null) return '';
-    if (summary.moraTotal && summary.moraHits === summary.moraTotal) return 'good';
+    var afterMissed = summary.afterWord && summary.afterWord.status === 'miss';
+    if (summary.moraTotal && summary.moraHits === summary.moraTotal && !afterMissed) return 'good';
     return summary.score >= 50 ? 'fair' : 'poor';
   }
 
