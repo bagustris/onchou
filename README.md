@@ -223,11 +223,21 @@ the count.
 
 <img src="img/07-after-word.png" alt="たまご said flat: 3 of 3 morae, but で red and flagged" width="320">
 
-**Not every wrong accent shows up.** On a 40-word test using the model voice
-said at the wrong accent, about 3 in 4 wrong accents were caught. Most of the
-misses are cases where the model voice itself says the two accents within
-2 semitones of each other, mainly heiban against odaka. The design doc lists
-all of them.
+**Pick the reference voice that matches your own voice type.** The 女性 /
+男性 setting does two things. You hear that voice, and your attempt is lined
+up against it. You are also judged against every voice of that type: each
+rise or fall between syllables passes if it falls anywhere within what those
+voices do, give or take 2 semitones. That is all six female voices, or all
+three male ones. Two natural voices often shape the same accent differently,
+so judging against one of them flagged correct speech far too often.
+
+**Not every wrong accent shows up.** This test used the engine's voices,
+each one in turn playing the learner and left out of its own range. About 1
+in 2 wrong accents were caught. Correct speech was flagged 13% of the time
+for women and 21% for men. Against a single voice, those rates were 44% and
+51%. Most misses are cases where the voices themselves say the two accents
+almost the same way, mainly heiban against odaka. The design doc has the
+details.
 
 ### What it adds
 
@@ -241,7 +251,8 @@ all of them.
   spoken so the prosody is natural.
 - **VOICEVOX Nemo reference audio**, male or female, synthesized at the
   accent from `data/words.json` rather than at whatever the voice would have
-  guessed.
+  guessed. You are judged against every voice of the type you pick, not
+  just the one you hear.
 - **Alignment-based scoring.** Your recording is matched against the
   reference with DTW over MFCCs, which transfers the reference's known mora
   boundaries onto your timeline. Because MFCCs describe vowel quality rather

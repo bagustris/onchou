@@ -94,6 +94,60 @@ class ReferenceAgent:
             payload, wav = cached
             return ReferenceResult(Reference.model_validate(payload), wav)
 
+        query = await self._query(reading, accent_num, style_id, pos, speed)
+        wav = await self._engine.synthesis(query, style_id)
+        reference = _build_reference(
+            query=query,
+            reading=reading,
+            accent_num=accent_num,
+            style_id=style_id,
+            pos=pos,
+            speed=speed,
+        )
+
+        self._cache.put(key, json.loads(reference.model_dump_json()), wav)
+        return ReferenceResult(reference, wav)
+
+    async def plan(
+        self, reading: str, accent_num: int, style_id: int, pos: str | None = None,
+        speed: float = 1.0,
+    ) -> Reference:
+        """The reference's per-mora ground truth WITHOUT synthesizing audio.
+
+        `rel_semitones` is the engine's own pitch plan (`mora.pitch`), which
+        is fixed by the query alone, so the other voices that define a pitch
+        step's accepted range (agents/score.py) cost two light engine calls
+        each instead of a synthesis. A full build already cached under the
+        same inputs is reused rather than re-queried.
+        """
+        await self._engine.ensure_ready()
+        frame = frame_for(pos)
+        build_key = self.cache_key(reading, accent_num, style_id, frame, speed)
+        cached = self._cache.get(build_key)
+        if cached is not None:
+            return Reference.model_validate(cached[0])
+        key = self.cache_key(reading, accent_num, style_id, frame + "|plan", speed)
+        cached = self._cache.get(key)
+        if cached is not None:
+            return Reference.model_validate(cached[0])
+
+        query = await self._query(reading, accent_num, style_id, pos, speed)
+        reference = _build_reference(
+            query=query,
+            reading=reading,
+            accent_num=accent_num,
+            style_id=style_id,
+            pos=pos,
+            speed=speed,
+        )
+        self._cache.put(key, json.loads(reference.model_dump_json()), b"")
+        return reference
+
+    async def _query(
+        self, reading: str, accent_num: int, style_id: int, pos: str | None,
+        speed: float,
+    ) -> dict[str, Any]:
+        """The finished synthesis query: carrier text, imposed accent, pitch."""
         text = carrier_text(reading, pos)
         query = await self._engine.audio_query(text, style_id)
 
@@ -119,19 +173,7 @@ class ReferenceAgent:
         # Pitch must be recomputed for the accent we just imposed, or the
         # contour still describes the engine's original guess.
         query["accent_phrases"] = await self._engine.mora_data(phrases, style_id)
-
-        wav = await self._engine.synthesis(query, style_id)
-        reference = _build_reference(
-            query=query,
-            reading=reading,
-            accent_num=accent_num,
-            style_id=style_id,
-            pos=pos,
-            speed=speed,
-        )
-
-        self._cache.put(key, json.loads(reference.model_dump_json()), wav)
-        return ReferenceResult(reference, wav)
+        return query
 
 
 def _merge_accent_phrases(phrases: list[dict[str, Any]]) -> list[dict[str, Any]]:

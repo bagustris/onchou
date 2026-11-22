@@ -68,3 +68,24 @@ def default_style_id(voices: list[dict[str, Any]], gender: Gender) -> int | None
         if voice["gender"] == gender:
             return voice["styleId"]
     return voices[0]["styleId"] if voices else None
+
+
+def same_gender_style_ids(voices: list[dict[str, Any]], style_id: int) -> list[int]:
+    """Every talk style of the same gender as `style_id`, `style_id` first.
+
+    These are the voices whose pitch steps together define the accepted
+    range for a pitch step (agents/score.py). The learner picks the
+    reference voice nearest their own range, so its gender stands in for
+    theirs: a man is judged against how all the male voices say the word,
+    a woman against all the female ones. The learner is a person, not one
+    of these voices, so none is left out -- the leave-one-voice-out split in
+    the design doc existed only to keep the measurement honest.
+
+    An unknown gender, or a style that is not listed, gives just the style
+    itself, which reduces the range to the single-voice comparison.
+    """
+    gender = next((v["gender"] for v in voices if v["styleId"] == style_id), "unknown")
+    if gender == "unknown":
+        return [style_id]
+    others = [v["styleId"] for v in voices if v["gender"] == gender and v["styleId"] != style_id]
+    return [style_id] + others

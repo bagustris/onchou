@@ -594,6 +594,67 @@ def test_the_frame_mora_is_judged_but_not_counted() -> None:
     assert verdict.primary_error in pitch_errors, "an error inside the word must still be caught"
 
 
+def test_steps_are_judged_against_the_range_of_the_reference_voices() -> None:
+    """A step any reference voice makes is not an error; one outside them is
+    measured from the nearer edge, keeping its sign."""
+    import copy
+
+    vowels = ["a", "o", "i", "o"]
+    ref_levels = ["L", "H", "H", "H"]
+    ref_samples, ref_bounds = synth.word(list(zip(vowels, ref_levels)))
+    reference = _reference(ref_bounds, ref_levels, accent_num=0)
+    reference.style_id = 10005
+    ref_features = _features(ref_samples)
+
+    # A second voice that rises one mora later: steps 0, +4, 0 instead of
+    # +4, 0, 0. Together the two span [0, +4] at m1 and m2.
+    other = copy.deepcopy(reference)
+    other.style_id = 10007
+    for mora, value in zip(other.moras, (-2.0, -2.0, 2.0, 2.0)):
+        mora.rel_semitones = value
+
+    def judge(levels, voices):
+        samples, _ = synth.word(list(zip(vowels, levels)))
+        learner = _features(samples)
+        alignment = align_mod.align(learner, ref_features, ref_bounds)
+        return score_mod.score(
+            word="w", reference=reference, learner=learner, alignment=alignment,
+            range_references=voices,
+        )
+
+    late_rise = ["L", "L", "H", "H"]
+    single = judge(late_rise, None)
+    assert abs(single.max_deviation_semitones) > score_mod.MATCH_TOLERANCE_SEMITONES, single.max_deviation_semitones
+    assert single.reference_voices == [10005]
+    assert all(m.reference_step_range_semitones is None for m in single.moras)
+
+    ranged = judge(late_rise, [other])
+    assert abs(ranged.max_deviation_semitones) <= score_mod.MATCH_TOLERANCE_SEMITONES, ranged.max_deviation_semitones
+    assert ranged.reference_voices == [10005, 10007]
+    assert ranged.moras[1].reference_step_range_semitones == [0.0, 4.0], ranged.moras[1]
+
+    # A fall where both voices rise is outside the range and still caught,
+    # measured from the range's lower edge (0), not from either voice.
+    falling = judge(["H", "L", "L", "L"], [other])
+    step = falling.moras[1]
+    assert step.step_deviation_semitones < -score_mod.MATCH_TOLERANCE_SEMITONES, step
+    assert abs(step.step_deviation_semitones - step.delta_semitones) < 0.05, step
+
+
+def test_step_ranges_follow_the_reference_devoicing_mask() -> None:
+    """Every voice's step at mora i must span the same morae as the
+    learner's, so a mora the reference devoices is skipped for all voices."""
+    bounds = [(0.1 * i, 0.1 * (i + 1)) for i in range(4)]
+    reference = _reference(bounds, ["H", "H", "L", "L"], accent_num=2, devoiced=(1,))
+    other = _reference(bounds, ["H", "H", "H", "L"], accent_num=2)
+    ranges = score_mod._step_ranges(reference, [other], 4)
+    assert ranges[0] is None and ranges[1] is None, ranges
+    # m0 -> m2 across the devoiced m1: reference -4, the other voice 0.
+    assert ranges[2] == (-4.0, 0.0), ranges
+    assert ranges[3] == (-4.0, 0.0), ranges
+    assert score_mod._step_ranges(reference, [], 4) == [None] * 4
+
+
 def _main() -> int:
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
     failed = 0

@@ -56,6 +56,7 @@ class StubEngine:
         self.sent_accent: int | None = None
         self.sent_phrase_count: int | None = None
         self.sent_speed: float | None = None
+        self.synthesis_calls = 0
 
     async def ensure_ready(self) -> None:
         return None
@@ -102,6 +103,7 @@ class StubEngine:
         return accent_phrases
 
     async def synthesis(self, query: dict, style_id: int) -> bytes:
+        self.synthesis_calls += 1
         self.sent_speed = query["speedScale"]
         moras = [m for p in query["accent_phrases"] for m in p["moras"]]
         spec = [(m["vowel"].lower() if m["vowel"] in "AIUEO" else m["vowel"], "H") for m in moras]
@@ -270,6 +272,48 @@ def test_reference_is_cached_by_its_inputs() -> None:
     # identical -- the accent imposed on it is not.
     asyncio.run(agent.build("ねこ", 2, 0))
     assert engine.audio_query_text == "ねこです", engine.audio_query_text
+
+
+def test_plan_gives_the_pitch_plan_without_synthesizing() -> None:
+    """The other voices of a range only need their pitch plan, so `plan`
+    must not pay for a synthesis, and must agree with a full build."""
+    tmp = _tmpdir("plan")
+    engine = StubEngine()
+    agent = _agent(engine, tmp)
+
+    planned = asyncio.run(agent.plan("ねこ", 1, 10007))
+    assert engine.synthesis_calls == 0, engine.synthesis_calls
+    assert engine.sent_accent == 1
+
+    built = asyncio.run(agent.build("ねこ", 1, 10007))
+    assert [m.rel_semitones for m in planned.moras] == [m.rel_semitones for m in built.reference.moras]
+    assert planned.scored_moras == built.reference.scored_moras
+
+    # Served from the cache the second time, without touching the engine.
+    engine.audio_query_text = None
+    asyncio.run(agent.plan("ねこ", 1, 10007))
+    assert engine.audio_query_text is None
+
+
+def test_orchestrator_judges_against_the_range_of_same_gender_voices() -> None:
+    """Only the voice the learner heard is synthesized; the rest add plans."""
+    tmp = _tmpdir("orch-range")
+    engine = StubEngine()
+    config = Config()
+    orchestrator = Orchestrator(config, _agent(engine, tmp), Judge(config))
+    samples, _ = synth.word(
+        [("e", "H"), ("o", "L"), ("e", "L"), ("u", "L")],
+        mora_duration_s=CONSONANT_S + VOWEL_S, silence_s=PRE_PHONEME,
+    )
+    buffer = io.BytesIO()
+    sf.write(buffer, samples, synth.SR, format="WAV")
+
+    response = asyncio.run(orchestrator.attempt(
+        word="猫", reading="ねこ", accent_num=1, style_id=10005,
+        audio=buffer.getvalue(), range_style_ids=[10005, 10007, 10004],
+    ))
+    assert engine.synthesis_calls == 1, engine.synthesis_calls
+    assert response.evidence.reference_voices == [10005, 10007, 10004], response.evidence.reference_voices
 
 
 def test_orchestrator_produces_evidence_and_a_verdict() -> None:

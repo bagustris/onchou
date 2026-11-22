@@ -101,7 +101,16 @@ class LearnerMora(BaseModel):
             "differences between consecutive morae are immune to any constant "
             "offset, so the two contours' normalisation cannot wash them out. "
             "Pitch accent is a pattern of steps, so this is also the quantity "
-            "that actually describes it."
+            "that actually describes it. When the reference voices of the "
+            "learner's gender were all measured, this is the distance from "
+            "the RANGE of steps they produce (0 inside it), not from one voice."
+        ),
+    )
+    reference_step_range_semitones: list[float] | None = Field(
+        default=None,
+        description=(
+            "[lowest, highest] step into this mora across the reference "
+            "voices of the learner's gender; None when judged against one voice"
         ),
     )
     duration_ratio: float | None
@@ -213,6 +222,13 @@ class Evidence(BaseModel):
     asr: AsrResult | None = None
     # Only present for karaoke attempts; everything else behaves as before.
     karaoke: KaraokeTiming | None = None
+    reference_voices: list[int] = Field(
+        default_factory=list,
+        description=(
+            "Style ids whose pitch steps the learner was judged against, the "
+            "voice they heard first. One entry means a single-voice comparison."
+        ),
+    )
 
 
 class MoraNote(BaseModel):

@@ -390,3 +390,80 @@ What would help:
   probably be caught. The coach design measured the 2.0 st point as 74%
   caught with no false alarms, so any change has to be re-measured for false
   alarms first.
+
+## Judging against a range of same-gender voices
+
+### The problem: one reference voice
+
+Every number above uses one engine voice as the learner and another as the
+reference. Two natural voices shape the same accent differently, often by
+more than the 2.0 st tolerance. So correct speech was flagged whenever the
+learner's voice differed from the reference's.
+
+Scoring sharper alignment or smoother pitch didn't fix it:
+
+- **DTW boundaries were not the cause.** The true mora boundaries removed
+  almost none of the false alarms.
+- **Gaussian smoothing helped only a little.** Smoothing the learner's F0
+  over 40 ms cut 男声1's false alarms from 9/30 to 5/30, and caught fewer
+  wrong accents.
+
+### What changed
+
+The fix judges each pitch step against all the voices of the learner's
+gender:
+
+- **Which voices.** The learner's gender is taken from the reference voice
+  they pick (the 女性 / 男性 setting). The voices are then all six female
+  ones, or all three male ones.
+- **The rule.** A step that falls anywhere in the span those voices produce
+  has a deviation of 0. A step outside the span is measured from the nearer
+  edge and keeps its sign.
+- **The tolerance is unchanged.** It stays at 2.0 st, and the verdict rules
+  are untouched.
+- **Code:** `_step_ranges` and `score(range_references=...)` in
+  `server/agents/score.py`, and `same_gender_style_ids` in
+  `server/voices.py`.
+- **Cost.** Only the voice the learner hears is synthesized and aligned
+  against. The other voices give their pitch plan from `ReferenceAgent.plan`,
+  which is `audio_query` plus `mora_data` with no synthesis, and it is cached.
+
+### How it was measured
+
+- **Leave one voice out.** Each of the 9 Nemo voices played the learner in
+  turn and was left out of its own range.
+- **Data.** 30 held-out verbs (seed 21) with frame こと, every take said at
+  the right accent and at every wrong one.
+- **Verdict.** Each take got the app's own verdict from `templates.render`,
+  so an "alignment uncertain" result is not judged.
+- **Scripts:** `range_test.py` and `range_gender.py` in the session
+  scratchpad.
+
+### Results at the shipped tolerance (2.0 st)
+
+| Learners | Aligned against | Method | Correct flagged | Wrong caught | No verdict |
+|---|---|---|---|---|---|
+| women | 女声1 | single voice | 80/180 (44%) | 453/564 (80%) | 3/744 |
+| women | 女声1 | range, other 5 female | 24/180 (13%) | 279/564 (49%) | 3/744 |
+| men | 女声1 | single voice | 34/90 (38%) | 127/282 (45%) | 194/372 |
+| men | a male voice | single voice | 46/90 (51%) | 219/282 (78%) | 1/372 |
+| men | a male voice | range, other 2 male | 19/90 (21%) | 186/282 (66%) | 1/372 |
+
+### What else the results showed
+
+1. **Men must be aligned against a male voice.** Against 女声1, 52% of male
+   takes got no verdict at all, because the MFCC DTW alignment was
+   rejected. Against a male voice, only 1 of 372 did. The existing voice
+   setting already gives a male learner a male voice, as long as they pick
+   男性.
+2. **A range over all 8 other voices is a little better for women.** At an
+   equal false-alarm rate it caught more wrong accents: 13% flagged and 58%
+   caught at 1.0 st, against 13% and 49% for the female-only range at
+   2.0 st. Same-gender was chosen anyway, by product decision. For men the
+   two methods tie.
+3. **Smoothing adds nothing once the range is used.** It was left out.
+4. **In the app the learner is not one of the voices,** so nothing is left
+   out. Women get the full 6 voices and men all 3, one more than in the
+   test. The range is slightly wider, so the false-alarm rate should come
+   out a little under the figures above.
+

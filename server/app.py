@@ -33,7 +33,7 @@ from .config import load_config
 from .engine import EngineUnavailable, VoicevoxEngine
 from .models import AttemptResponse
 from .orchestrator import Orchestrator
-from .voices import default_style_id, describe_voices
+from .voices import default_style_id, describe_voices, same_gender_style_ids
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger(__name__)
@@ -206,6 +206,17 @@ async def _resolve_style(style_id: int | None) -> int:
     return resolved
 
 
+async def _range_styles(style_id: int) -> list[int]:
+    """The voices whose steps define the accepted range: every talk style of
+    the same gender as the one the learner chose (server/voices.py)."""
+    engine: VoicevoxEngine = app.state.engine
+    try:
+        available = describe_voices(await engine.speakers())
+    except Exception:  # noqa: BLE001 - no listing just means no range
+        return [style_id]
+    return same_gender_style_ids(available, style_id)
+
+
 @app.get("/api/voices")
 async def voices() -> dict:
     engine: VoicevoxEngine = app.state.engine
@@ -323,12 +334,14 @@ async def attempt(
     speed = _validated_speed(speed)
     karaoke = _validated_karaoke(karaokeLeadInS, karaokeToleranceS)
     styleId = await _resolve_style(styleId)
+    range_style_ids = await _range_styles(styleId)
 
     orchestrator: Orchestrator = app.state.orchestrator
     try:
         return await orchestrator.attempt(
             word=word, reading=reading, accent_num=accentNum,
             style_id=styleId, audio=data, pos=pos, speed=speed, karaoke=karaoke,
+            range_style_ids=range_style_ids,
         )
     except (AudioDecodeError, UnreadableReading) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc

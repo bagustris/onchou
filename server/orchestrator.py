@@ -21,7 +21,7 @@ from .agents.asr import AsrAgent
 from .agents.judge import Judge
 from .agents.reference import ReferenceAgent, ReferenceResult
 from .config import Config
-from .models import AttemptResponse, Evidence, Verdict
+from .models import AttemptResponse, Evidence, Reference, Verdict
 
 log = logging.getLogger(__name__)
 
@@ -65,11 +65,17 @@ class Orchestrator:
         pos: str | None = None,
         speed: float = 1.0,
         karaoke: tuple[float, float] | None = None,
+        range_style_ids: list[int] | None = None,
     ) -> AttemptResponse:
         """Full pipeline for one recorded or uploaded attempt.
 
         `karaoke` is (lead_in_s, tolerance_s) when the recording was made
         against the karaoke time bar.
+
+        `range_style_ids` are the voices of the reference's gender; each
+        pitch step is judged against the range they span (agents/score.py).
+        Only `style_id` is synthesized and aligned against -- it is the voice
+        the learner heard -- the others contribute their pitch plan alone.
         """
         async with self._semaphore:
             # The reference is usually a cache hit and the learner's audio
@@ -80,17 +86,23 @@ class Orchestrator:
             learner_task = asyncio.create_task(
                 asyncio.to_thread(_analyse_learner, audio, self._config.max_audio_seconds)
             )
+            range_task = asyncio.create_task(self._range_plans(
+                reading, accent_num, style_id, pos, speed, range_style_ids or [],
+            ))
 
             try:
                 reference_result = await reference_task
             except Exception:
                 learner_task.cancel()
+                range_task.cancel()
                 raise
 
             try:
                 learner_features = await learner_task
             except Exception:
+                range_task.cancel()
                 raise
+            range_references = await range_task
 
             reference_features = await asyncio.to_thread(
                 _analyse_reference, reference_result.wav
@@ -117,12 +129,38 @@ class Orchestrator:
                 alignment=alignment,
                 asr=asr_result,
                 karaoke=karaoke,
+                range_references=range_references,
             )
 
         # The judge runs outside the semaphore: it is the slowest stage and
         # holding a core slot through it would serialise everything behind it.
         verdict = await self._judge_verdict(evidence)
         return AttemptResponse(evidence=evidence, verdict=verdict)
+
+    async def _range_plans(
+        self, reading: str, accent_num: int, style_id: int, pos: str | None,
+        speed: float, style_ids: list[int],
+    ) -> list[Reference]:
+        """Pitch plans of the other same-gender voices, skipping any that fail.
+
+        A voice that cannot be planned only narrows the range; it is not a
+        reason to refuse the attempt, which can always fall back to the one
+        voice the learner heard.
+        """
+        others = [s for s in dict.fromkeys(style_ids) if s != style_id]
+        if not others:
+            return []
+        results = await asyncio.gather(
+            *(self._reference.plan(reading, accent_num, s, pos, speed) for s in others),
+            return_exceptions=True,
+        )
+        plans: list[Reference] = []
+        for style, result in zip(others, results):
+            if isinstance(result, BaseException):
+                log.warning("pitch plan for style %s failed (%s); range narrowed", style, result)
+            else:
+                plans.append(result)
+        return plans
 
     async def _judge_verdict(self, evidence: Evidence) -> Verdict:
         base = templates.render(evidence)

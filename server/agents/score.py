@@ -72,11 +72,17 @@ def score(
     alignment: AlignmentResult,
     asr: AsrResult | None = None,
     karaoke: tuple[float, float] | None = None,
+    range_references: list[Reference] | None = None,
 ) -> Evidence:
     """Build the evidence bundle for one attempt.
 
     `karaoke` is (lead_in_s, tolerance_s) when the recording was made against
     the karaoke time bar; None leaves the evidence exactly as it was.
+
+    `range_references` are the same sentence at the same accent in the other
+    voices of the reference's gender (see `_step_ranges`). Each pitch step is
+    then judged against the range those voices span instead of against the
+    one voice alone. None, or an empty list, is the single-voice comparison.
     """
     boundaries = alignment.boundaries
     # Only the word and the mora right after it are judged. The rest of the
@@ -112,14 +118,23 @@ def score(
 
     deltas = _deltas(rel_for_nucleus)
     reference_deltas = _deltas(reference_rel_all)
+    ranges = _step_ranges(reference, range_references or [], n_moras)
 
     moras: list[LearnerMora] = []
     for index, (measure, delta) in enumerate(zip(measures, deltas)):
         ref_mora = reference.moras[index]
         ref_delta = reference_deltas[index]
-        step_deviation = (
-            None if delta is None or ref_delta is None else delta - ref_delta
-        )
+        step_range = ranges[index]
+        if delta is None or ref_delta is None:
+            step_deviation = None
+        elif step_range is not None:
+            # Inside the span the voices produce is a deviation of zero;
+            # outside it, the distance to the nearer edge, signed so the
+            # feedback can still say which way to move.
+            low, high = step_range
+            step_deviation = delta - min(max(delta, low), high)
+        else:
+            step_deviation = delta - ref_delta
         # Distance from the reference at the same mora. This is what the
         # verdict is built on: both sides were measured the same way, so
         # declination, voice range and recording level all cancel.
@@ -136,6 +151,10 @@ def score(
             level=measure["level"],
             deviation_semitones=_round(deviation),
             step_deviation_semitones=_round(step_deviation),
+            reference_step_range_semitones=(
+                None if step_range is None
+                else [_round(step_range[0]), _round(step_range[1])]
+            ),
             duration_ratio=_round(measure["duration_ratio"]),
             voiced_ratio=round(measure["voiced_ratio"], 3),
             devoiced=_devoicing_call(measure, ref_mora, asr, index),
@@ -208,7 +227,54 @@ def score(
         unclear=unclear,
         max_deviation_semitones=_round(max_deviation),
         worst_mora_index=worst_index,
+        reference_voices=[reference.style_id] + [
+            r.style_id for r in (range_references or []) if r.style_id != reference.style_id
+        ],
     )
+
+
+def _step_ranges(
+    reference: Reference, others: list[Reference], n_moras: int
+) -> list[tuple[float, float] | None]:
+    """Per mora, the span of pitch steps the reference voices produce.
+
+    Judging against one voice told correct speech it was wrong whenever the
+    learner's voice shaped a step differently from that voice -- which two
+    natural voices routinely do by more than the tolerance. Measured
+    leave-one-voice-out over the nine Nemo voices on 30 held-out verbs
+    (docs/superpowers/specs/2026-11-22-onchou-karaoke-design.md), a range
+    over the other voices of the learner's gender cut correct takes flagged
+    from 44% to 13% for women and from 51% to 21% for men at the same 2.0
+    semitone tolerance.
+
+    Steps are taken over the reference's devoicing mask for every voice, so
+    each voice's step at mora i spans the same morae as the learner's. The
+    reference's own step is always inside the range. A mora where only the
+    reference has a step, or no other voice was given, has None: the
+    ordinary single-voice comparison.
+    """
+    if not others:
+        return [None] * n_moras
+    mask = [m.devoiced for m in reference.moras[:n_moras]]
+
+    def steps(ref: Reference) -> list[float | None]:
+        values = [
+            None if masked or index >= len(ref.moras) or ref.moras[index].devoiced
+            else ref.moras[index].rel_semitones
+            for index, masked in enumerate(mask)
+        ]
+        return _deltas(values)
+
+    own = steps(reference)
+    per_voice = [steps(r) for r in others if len(r.moras) >= n_moras]
+    out: list[tuple[float, float] | None] = []
+    for index in range(n_moras):
+        if own[index] is None:
+            out.append(None)
+            continue
+        values = [own[index]] + [s[index] for s in per_voice if s[index] is not None]
+        out.append(None if len(values) < 2 else (min(values), max(values)))
+    return out
 
 
 def karaoke_timing(

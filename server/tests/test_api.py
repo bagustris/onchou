@@ -53,6 +53,8 @@ class _StubEngine:
         return [
             {"name": "女声1", "styles": [{"name": "ノーマル", "id": 10005, "type": "talk"}]},
             {"name": "男声1", "styles": [{"name": "ノーマル", "id": 10001, "type": "talk"}]},
+            {"name": "女声2", "styles": [{"name": "ノーマル", "id": 10007, "type": "talk"}]},
+            {"name": "男声2", "styles": [{"name": "ノーマル", "id": 10000, "type": "talk"}]},
         ]
 
 
@@ -252,6 +254,44 @@ def test_karaoke_context_is_all_or_nothing_and_bounded() -> None:
     _StubOrchestrator.last_attempt = None
     post()
     assert _StubOrchestrator.last_attempt["karaoke"] is None
+
+
+def test_attempt_is_judged_against_every_voice_of_the_chosen_gender() -> None:
+    """The reference voice the learner picks stands in for their own voice
+    type: a male pick brings in every male voice and no female one."""
+    try:
+        client, _ = _client()
+    except Exception as exc:  # noqa: BLE001
+        return _skip(f"test client unavailable ({exc})")
+
+    def send(style):
+        _StubOrchestrator.last_attempt = None
+        client.post(
+            "/api/attempt",
+            data={"word": "猫", "reading": "ねこ", "accentNum": "1", "styleId": str(style)},
+            files={"audio": ("a.wav", b"RIFF0000WAVE", "audio/wav")},
+        )
+        return _StubOrchestrator.last_attempt
+
+    got = send(10001)
+    assert got["style_id"] == 10001
+    assert got["range_style_ids"] == [10001, 10000], got["range_style_ids"]
+    got = send(10007)
+    assert got["range_style_ids"] == [10007, 10005], got["range_style_ids"]
+
+
+def test_same_gender_styles_cover_the_group_with_the_choice_first() -> None:
+    from server.voices import same_gender_style_ids
+    voices = [
+        {"styleId": 10005, "gender": "female"}, {"styleId": 10001, "gender": "male"},
+        {"styleId": 10007, "gender": "female"}, {"styleId": 10000, "gender": "male"},
+        {"styleId": 1, "gender": "unknown"},
+    ]
+    assert same_gender_style_ids(voices, 10000) == [10000, 10001]
+    assert same_gender_style_ids(voices, 10005) == [10005, 10007]
+    # Unknown gender or an unlisted style: just the one voice.
+    assert same_gender_style_ids(voices, 1) == [1]
+    assert same_gender_style_ids(voices, 999) == [999]
 
 
 def _main() -> int:
