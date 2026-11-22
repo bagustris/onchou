@@ -206,15 +206,25 @@ async def _resolve_style(style_id: int | None) -> int:
     return resolved
 
 
-async def _range_styles(style_id: int) -> list[int]:
-    """The voices whose steps define the accepted range: every talk style of
-    the same gender as the one the learner chose (server/voices.py)."""
+async def _scoring_voices(style_id: int, learner_gender: str | None) -> tuple[int, list[int]]:
+    """The voice the take is aligned against, and the voices of the range.
+
+    The range is every talk style of the learner's own gender
+    (server/voices.py). Without `learner_gender` that is the gender of the
+    voice they heard, as before. When they heard the other gender, the take
+    is aligned against a voice of their own instead: across genders the MFCC
+    alignment was rejected for over half of male takes (design doc, "Judging
+    against a range of same-gender voices").
+    """
     engine: VoicevoxEngine = app.state.engine
     try:
         available = describe_voices(await engine.speakers())
     except Exception:  # noqa: BLE001 - no listing just means no range
-        return [style_id]
-    return same_gender_style_ids(available, style_id)
+        return style_id, [style_id]
+    heard = next((v["gender"] for v in available if v["styleId"] == style_id), "unknown")
+    if learner_gender and heard != "unknown" and learner_gender != heard:
+        style_id = default_style_id(available, learner_gender) or style_id
+    return style_id, same_gender_style_ids(available, style_id)
 
 
 @app.get("/api/voices")
@@ -314,6 +324,7 @@ async def attempt(
     speed: float = Form(1.0),
     karaokeLeadInS: float | None = Form(None),
     karaokeToleranceS: float | None = Form(None),
+    learnerGender: str | None = Form(None),
 ) -> AttemptResponse:
     """Score one recorded or uploaded attempt."""
     # Read one byte past the limit rather than the whole upload: `read()` with
@@ -334,7 +345,9 @@ async def attempt(
     speed = _validated_speed(speed)
     karaoke = _validated_karaoke(karaokeLeadInS, karaokeToleranceS)
     styleId = await _resolve_style(styleId)
-    range_style_ids = await _range_styles(styleId)
+    if learnerGender not in (None, "", "female", "male"):
+        raise HTTPException(status_code=422, detail="learnerGender must be female or male")
+    styleId, range_style_ids = await _scoring_voices(styleId, learnerGender or None)
 
     orchestrator: Orchestrator = app.state.orchestrator
     try:

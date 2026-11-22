@@ -50,7 +50,7 @@
     </div>
 
     <div id="setting-voice-row" class="settings-row settings-row-column" hidden>
-      <span class="settings-row-label">お手本の声<span>Reference voice: pick your own voice type. You are scored against every voice of that type.</span></span>
+      <span class="settings-row-label">お手本の声<span>Model voice: the voice you hear. Your own voice type is set in the side panel.</span></span>
       <div id="setting-voice" class="settings-segmented" role="radiogroup" aria-label="Reference voice">
         <button type="button" role="radio" aria-checked="true" class="segmented-btn active" data-value="female">女性<span>Female</span></button>
         <button type="button" role="radio" aria-checked="false" class="segmented-btn" data-value="male">男性<span>Male</span></button>
@@ -98,6 +98,8 @@
     <div class="settings-row settings-row-column settings-about">
       <span class="settings-row-label">このアプリについて<span>About</span></span>
       <p class="about-app">音調 onchou</p>
+      <p class="about-credit">お手本の音声: VOICEVOX Nemo<span>Model voices are generated with VOICEVOX Nemo</span></p>
+      <p class="about-credit">ピッチ追跡: <a href="https://github.com/aubio/aubio" target="_blank" rel="noopener noreferrer">aubio</a> (GPL-3.0)<span>Live pitch tracking uses aubio, GPL-3.0-or-later, via aubiojs (MIT). Licence texts: <a href="third-party/aubiojs/COPYING-aubio" target="_blank" rel="noopener">aubio</a>, <a href="third-party/aubiojs/LICENSE-aubiojs" target="_blank" rel="noopener">aubiojs</a>.</span></p>
       <a class="about-link" href="tutorial/" target="_blank" rel="noopener noreferrer">ピッチアクセント入門<span>Tutorial: how Japanese pitch accent works</span></a>
       <a class="about-link" href="https://github.com/bagustris/onchou" target="_blank" rel="noopener noreferrer">貢献・問題報告<span>Contribute / report an issue on GitHub</span></a>
     </div>
@@ -200,6 +202,40 @@
         <button id="next-btn" class="secondary-btn" type="button">Next word</button>
       </div>
     </div>
+
+    <!-- Quick choices beside the practice card (below it on a phone). The
+         voice choices are read by js/app.js on every Play and Record; the
+         devoicing drill needs data/refs/manifest.json, so it stays hidden
+         (.no-refs) until js/static-refs.js has loaded that. -->
+    <aside id="side-panel" class="side-panel no-refs" aria-label="Quick settings and drills">
+      <section class="side-group" aria-labelledby="quick-voice-title">
+        <h2 id="quick-voice-title" class="side-title">声<span>Voices</span></h2>
+        <p class="side-label">あなたの声<span>Your voice: you are scored against voices like it</span></p>
+        <div class="settings-segmented" role="radiogroup" aria-label="Your voice">
+          <button type="button" role="radio" aria-checked="true" class="segmented-btn active" data-quick="learnerGender" data-value="female">♀ 女性<span>Female</span></button>
+          <button type="button" role="radio" aria-checked="false" class="segmented-btn" data-quick="learnerGender" data-value="male">♂ 男性<span>Male</span></button>
+        </div>
+        <p class="side-label">お手本の声<span>Model voice you hear</span></p>
+        <div class="settings-segmented" role="radiogroup" aria-label="Model voice">
+          <button type="button" role="radio" aria-checked="true" class="segmented-btn active" data-quick="voiceGender" data-value="female">♀ 女性<span>Female</span></button>
+          <button type="button" role="radio" aria-checked="false" class="segmented-btn" data-quick="voiceGender" data-value="male">♂ 男性<span>Male</span></button>
+        </div>
+      </section>
+
+      <section class="side-group devoicing-group" aria-labelledby="devoicing-title">
+        <h2 id="devoicing-title" class="side-title">無声化<span>Devoicing drill</span></h2>
+        <p class="side-hint">Only words with a whispered vowel, by length in morae.</p>
+        <div class="shortcut-grid">
+          <button type="button" class="shortcut-btn" data-focus="2" aria-pressed="false">2拍<span class="shortcut-count">–</span></button>
+          <button type="button" class="shortcut-btn" data-focus="3" aria-pressed="false">3拍<span class="shortcut-count">–</span></button>
+          <button type="button" class="shortcut-btn" data-focus="4" aria-pressed="false">4拍<span class="shortcut-count">–</span></button>
+          <button type="button" class="shortcut-btn" data-focus="5+" aria-pressed="false">5拍+<span class="shortcut-count">–</span></button>
+        </div>
+        <button type="button" class="shortcut-btn shortcut-all active" data-focus="all" aria-pressed="true">すべて<span>All words</span></button>
+        <p id="devoicing-status" class="side-hint" aria-live="polite"></p>
+      </section>
+      <p class="side-credit">音声: VOICEVOX Nemo</p>
+    </aside>
   </main>
 </div>
 
@@ -209,6 +245,7 @@
 <script src="js/pitch-contour.js"></script>
 <script src="js/reference-audio.js"></script>
 <script src="js/coach.js"></script>
+<script src="js/static-refs.js"></script>
 <script src="js/live-pitch.js"></script>
 <script src="js/karaoke.js"></script>
 <script src="js/settings.js"></script>

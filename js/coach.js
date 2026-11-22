@@ -255,6 +255,11 @@
     form.append('pos', word.pos || DEFAULT_POS);
     var rate = speedParam(extra.speed);
     if (rate) form.append('speed', rate);
+    // The learner's own voice type: which voices the pitch range is built
+    // from. The style above is only the voice they heard.
+    if (extra.learnerGender === 'male' || extra.learnerGender === 'female') {
+      form.append('learnerGender', extra.learnerGender);
+    }
     if (isFinite(extra.karaokeLeadInS) && isFinite(extra.karaokeToleranceS)) {
       form.append('karaokeLeadInS', String(Math.round(extra.karaokeLeadInS * 1000) / 1000));
       form.append('karaokeToleranceS', String(Math.round(extra.karaokeToleranceS * 1000) / 1000));

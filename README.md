@@ -101,6 +101,46 @@ its `pos` disagrees with it.
 `expr` entries still get です, which is not natural for every expression
 (初めましてです). There are only two, and a better frame for them is open.
 
+## Natural voice with no server
+
+The app can serve a natural VOICEVOX voice, the karaoke and the
+same-gender pitch range as plain static files. This works on GitHub Pages
+with no server: the voices are pre-generated once and committed under
+`data/refs/`.
+
+```bash
+docker run -d -p 127.0.0.1:50121:50121 voicevox/voicevox_nemo_engine:cpu-latest
+VOICEVOX_URL=http://127.0.0.1:50121 python tools/build-references.py
+```
+
+The build takes about half an hour for all 1,924 sentences and needs
+`ffmpeg`. It resumes if it is interrupted. Re-run it whenever
+`data/words.json`, the carrier frames or the engine change. It writes:
+
+- an MP3 of every sentence in one female and one male voice, about 5 KB each;
+- per-word timing, devoicing and the pitch plan of all nine voices;
+- a manifest listing which words have a devoiced mora.
+
+Other speech rates reuse the same clip. The browser speeds it up or slows it
+down without changing the pitch, and the karaoke timeline scales with it.
+
+When `data/refs/` is present, the karaoke runs entirely on your device. The
+panel beside the card (below it on a phone) holds the quick choices:
+
+- **あなたの声 / Your voice, ♀ or ♂.** The pitch range is built from all the
+  voices of this type, six female or three male. You are judged against
+  how those voices say the word, not against one voice.
+- **お手本の声 / Model voice, ♀ or ♂.** The voice you hear. It is
+  independent of your own, so a man can practise with the female model and
+  still be judged against the male voices.
+- **無声化 / Devoicing drill, 2, 3, 4 or 5+ morae.** Practise only words
+  with a whispered vowel, at that length. Each button shows how many words
+  it covers. The whispered kana are dotted in the reading. すべて returns to
+  your practice level.
+
+Turning karaoke off returns to the original bare-word mode with the
+browser's own voice.
+
 ## The coach (optional)
 
 The browser can extract a pitch contour, but it cannot know which morae
@@ -355,7 +395,9 @@ targets remains the longer-term fix.
 
 Reference audio is generated with **VOICEVOX Nemo**, whose voices are
 character-free and whose terms permit commercial and non-commercial use with
-credit. Crediting it is a licence condition, not a courtesy.
+credit. Crediting it is a licence condition, not a courtesy. The pre-generated
+clips in `data/refs/` are VOICEVOX Nemo output, so the page credits it in
+the side panel and in the About section.
 
 Pitch-accent data comes from [Kanjium](https://github.com/mifunetoshiro/kanjium)
 (see above for the attribution caveat). The feedback model is Qwen3-1.7B,

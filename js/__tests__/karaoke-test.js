@@ -368,4 +368,68 @@ test('summaryText names the score and the timing in both languages', () => {
   assert.ok(text.includes('遅い') && text.includes('late'), text);
 });
 
+// A contour that follows `rels` (one value per mora, null = unvoiced) in a
+// key `key` semitones up.
+function following(timeline, rels, key = 7) {
+  return (t) => {
+    const mora = timeline.moras.find((m) => t >= m.start && t < m.end);
+    if (!mora || rels[mora.index] == null) return null;
+    return key + rels[mora.index];
+  };
+}
+
+test('a step another reference voice makes is green, not red', () => {
+  // The heard voice rises on く; a second voice of the same gender rises a
+  // mora later, on ら. A learner who rises late is inside the range.
+  const lateRise = [-1.5, -1.5, 2.0, 1.0, null];
+  const single = Karaoke.buildTimeline(reference(), 1.0);
+  assert.strictEqual(single.voiceRels, null);
+  const alone = score(single, following(single, lateRise)).summary;
+  assert.strictEqual(alone.moras[1].status, 'miss', 'judged against one voice, the late rise is wrong');
+
+  const withRange = Object.assign(reference(), { range_rels: [[-1.5, 2.0, 2.0, 1.0, null], lateRise] });
+  const ranged = Karaoke.buildTimeline(withRange, 1.0);
+  assert.deepStrictEqual(Karaoke.stepRange(ranged, 0, 1), [0, 3.5]);
+  const { summary } = score(ranged, following(ranged, lateRise));
+  assert.strictEqual(summary.moras[1].status, 'hit', JSON.stringify(summary.moras[1]));
+  assert.strictEqual(summary.score, 100);
+});
+
+test('a step no reference voice makes stays red', () => {
+  const withRange = Object.assign(reference(), { range_rels: [[-1.5, -1.5, 2.0, 1.0, null]] });
+  const tl = Karaoke.buildTimeline(withRange, 1.0);
+  // Falls on く where every voice stays level or rises.
+  const { summary } = score(tl, following(tl, [-1.5, -6.0, -6.0, -7.0, null]));
+  assert.strictEqual(summary.moras[1].status, 'miss');
+});
+
+test('the range is masked to the morae the timeline gives a pitch', () => {
+  const withRange = Object.assign(reference(), { range_rels: [[-1.0, 2.5, 2.0, 0.5, -3.0]] });
+  const tl = Karaoke.buildTimeline(withRange, 1.0);
+  // す is devoiced in the heard voice, so no voice may give it a step.
+  assert.strictEqual(tl.voiceRels[0][4], null);
+  assert.strictEqual(Karaoke.stepRange(tl, 3, 4), null);
+  // A voice array that is too short is ignored rather than misaligned.
+  const short = Karaoke.buildTimeline(Object.assign(reference(), { range_rels: [[1, 2]] }), 1.0);
+  assert.strictEqual(short.voiceRels, null);
+});
+
+test('smoothing evens out jitter and never changes voicing', () => {
+  const input = [];
+  for (let i = 0; i < 40; i++) {
+    const voiced = i < 15 || i >= 25;
+    const st = 10 + (i % 2 ? 0.6 : -0.6);
+    input.push({ tMs: i * 10, hz: voiced ? 100 * Math.pow(2, st / 12) : null });
+  }
+  const out = Karaoke.smoothFrames(input);
+  assert.strictEqual(out.length, input.length);
+  out.forEach((f, i) => assert.strictEqual(f.hz == null, input[i].hz == null, `voicing changed at ${i}`));
+  const st = (f) => 12 * Math.log2(f.hz / 100);
+  const jitterIn = Math.abs(st(input[6]) - st(input[7]));
+  const jitterOut = Math.abs(st(out[6]) - st(out[7]));
+  assert.ok(jitterOut < jitterIn / 2, `${jitterOut} vs ${jitterIn}`);
+  near(st(out[6]), 10, 0.5);
+  assert.strictEqual(Karaoke.smoothFrames(input, 0), input, 'sigma 0 is a no-op');
+});
+
 console.log(`\nkaraoke-test: ${passed} passed`);

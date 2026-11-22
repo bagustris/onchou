@@ -186,6 +186,17 @@ dependency order, each an IIFE-scoped global:
    every mic sample (loaded via `audioWorklet.addModule`, never a script
    tag). `PitchDetect.startRecording` takes `opts.tracker` / `opts.onFrame` /
    `opts.maxDurationMs` for this; without them it behaves exactly as before.
+9b. `js/static-refs.js` (`StaticRefs`) — the pre-generated VOICEVOX
+    references in `data/refs/` (built by `tools/build-references.py` against
+    the Nemo Docker engine; committed output, like `data/words.json`). Gives
+    the reference audio URL per voice, the per-mora detail at any speed
+    (times ÷ speed; the clip plays at a pitch-preserving `playbackRate`),
+    `range_rels` (pitch plans of every voice of the LEARNER's gender) and
+    the devoicing manifest. With it, `app.js`'s `sentenceMode()` is on
+    whenever karaoke is on, with no server at all. The side panel's quick
+    buttons set `learnerGender` (range voices) and `voiceGender` (heard
+    voice) independently; its devoicing drill draws only devoicing words of
+    2, 3, 4 or 5+ morae.
 10. `js/karaoke.js` (`Karaoke`) — the karaoke timeline (count-in, then a
     time bar from −tolerance to the reference's end + tolerance, all
     durations ÷ speed), the live hop scorer (step-based, same 2.0 st

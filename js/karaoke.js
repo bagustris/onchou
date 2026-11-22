@@ -69,6 +69,12 @@
   // Japanese accent steps are a few semitones. Dropped before the final
   // alignment, so it can neither set the detected start nor anchor a step.
   var OUTLIER_ST = 7;
+  // The learner's pitch is smoothed before it is judged: a Gaussian over
+  // this many seconds, on voiced hops only (voicing itself is never changed,
+  // so a whispered mora stays whispered). Same 20 ms as the server's
+  // analyze.SMOOTH_SIGMA_S, measured there to trim cross-voice false alarms
+  // slightly without blunting a real drop; 40 ms blurred drops and was worse.
+  var SMOOTH_SIGMA_S = 0.02;
 
   // OpenJTalk consonants with no voicing, so the tracker hears nothing until
   // the vowel.
@@ -150,6 +156,23 @@
     // hop to the edge, which hides how far off it was.
     var pad = PITCH_TOLERANCE_ST + 3;
 
+    // The pitch plans of every reference voice of the learner's gender
+    // (js/static-refs.js), one array per voice, masked to the morae this
+    // timeline gives a pitch. Each step is judged against the span of steps
+    // those voices produce rather than against the one voice heard -- two
+    // natural voices shape the same accent differently, and judging against
+    // only one flagged correct speech far too often. See the design doc's
+    // "Judging against a range of same-gender voices".
+    var voiceRels = null;
+    if (Array.isArray(reference.range_rels) && reference.range_rels.length) {
+      voiceRels = reference.range_rels
+        .filter(function (v) { return Array.isArray(v) && v.length >= moras.length; })
+        .map(function (v) {
+          return moras.map(function (m, i) { return m.rel == null || v[i] == null ? null : v[i]; });
+        });
+      if (!voiceRels.length) voiceRels = null;
+    }
+
     return {
       speed: s,
       tolerance: tolerance,
@@ -167,8 +190,58 @@
       totalS: countIn + tolerance + span + tolerance,
       moras: moras,
       range: { min: lo - pad, max: hi + pad },
+      voiceRels: voiceRels,
       text: moras.map(function (m) { return m.kana; }).join(''),
     };
+  }
+
+  // [lowest, highest] step from mora `from` to mora `to` across the reference
+  // voices, always including the heard voice's own step. Null without a range.
+  function stepRange(timeline, from, to) {
+    var a = timeline.moras[from];
+    var b = timeline.moras[to];
+    if (!timeline.voiceRels || a.rel == null || b.rel == null) return null;
+    var lo = b.rel - a.rel;
+    var hi = lo;
+    timeline.voiceRels.forEach(function (v) {
+      if (v[from] == null || v[to] == null) return;
+      var step = v[to] - v[from];
+      if (step < lo) lo = step;
+      if (step > hi) hi = step;
+    });
+    return [lo, hi];
+  }
+
+  // Gaussian smoothing of a take's voiced hops, in semitones. Unvoiced hops
+  // stay unvoiced and voiced ones stay voiced; only the pitch of each voiced
+  // hop is replaced by the weighted mean of its voiced neighbours, so a
+  // single jittery hop cannot flip a mora between green and red.
+  function smoothFrames(frames, sigmaS) {
+    var sigma = sigmaS != null ? sigmaS : SMOOTH_SIGMA_S;
+    if (!(sigma > 0)) return frames;
+    var voiced = [];
+    frames.forEach(function (f, i) {
+      if (f.hz > 0) voiced.push({ i: i, t: f.tMs / 1000, st: hzToSemitones(f.hz) });
+    });
+    if (voiced.length < 3) return frames;
+    var reach = 3 * sigma;
+    var out = frames.slice();
+    var lo = 0;
+    for (var k = 0; k < voiced.length; k++) {
+      var t = voiced[k].t;
+      while (voiced[lo].t < t - reach) lo++;
+      var sum = 0;
+      var weight = 0;
+      for (var j = lo; j < voiced.length && voiced[j].t <= t + reach; j++) {
+        var d = (voiced[j].t - t) / sigma;
+        var w = Math.exp(-0.5 * d * d);
+        sum += w * voiced[j].st;
+        weight += w;
+      }
+      var st = sum / weight;
+      out[voiced[k].i] = { tMs: frames[voiced[k].i].tMs, hz: 100 * Math.pow(2, st / 12) };
+    }
+    return out;
   }
 
   function median(values) {
@@ -275,7 +348,7 @@
       for (var j = index - 1; j >= 0; j--) {
         var m = timeline.moras[j];
         if (m.rel == null) continue;
-        if (heard[j].length >= MIN_MORA_FRAMES) return { level: median(heard[j]), rel: m.rel };
+        if (heard[j].length >= MIN_MORA_FRAMES) return { level: median(heard[j]), rel: m.rel, index: j };
         // A pitched mora the learner did not voice breaks the chain: the step
         // would be measured across a mora they skipped.
         return null;
@@ -292,7 +365,16 @@
     function deviation(st, m, inside) {
       var from = inside != null ? Math.min(m.index, inside) : m.index;
       var anchor = anchorBefore(from);
-      if (anchor) return foldOctave(st - (anchor.level + (m.rel - anchor.rel)));
+      if (anchor) {
+        var span = stepRange(timeline, anchor.index, m.index);
+        if (span) {
+          // Inside the span the voices produce is no error; outside it, the
+          // distance to the nearer edge.
+          var step = st - anchor.level;
+          return foldOctave(step - Math.max(span[0], Math.min(span[1], step)));
+        }
+        return foldOctave(st - (anchor.level + (m.rel - anchor.rel)));
+      }
       var offset = offsets.length ? median(offsets) : st - m.rel;
       return foldOctave(st - offset - m.rel);
     }
@@ -473,10 +555,10 @@
       });
       var mid = median(sts);
       if (mid === null) return inputs;
-      return inputs.map(function (f) {
+      return smoothFrames(inputs.map(function (f) {
         if (!(f.hz > 0) || Math.abs(hzToSemitones(f.hz) - mid) <= OUTLIER_ST) return f;
         return { tMs: f.tMs, hz: null };
-      });
+      }));
     }
 
     // summary() judges the finished take. snapshot() is the same judgement
@@ -872,6 +954,9 @@
     buildTimeline: buildTimeline,
     createScorer: createScorer,
     summaryText: summaryText,
+    stepRange: stepRange,
+    smoothFrames: smoothFrames,
+    SMOOTH_SIGMA_S: SMOOTH_SIGMA_S,
     grade: grade,
     createView: createView,
   };

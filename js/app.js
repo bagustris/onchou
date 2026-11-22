@@ -58,6 +58,10 @@
     ),
     installButton: document.getElementById('btn-install'),
     installHint: document.getElementById('settings-install-hint'),
+    sidePanel: document.getElementById('side-panel'),
+    quickVoiceButtons: document.querySelectorAll('#side-panel [data-quick]'),
+    devoicingButtons: document.querySelectorAll('#side-panel [data-focus]'),
+    devoicingStatus: document.getElementById('devoicing-status'),
   };
 
   var words = [];
@@ -117,6 +121,14 @@
   // karaoke session alone -- Retry may already have cleared that.
   var attemptContext = null;
 
+  // True once data/refs/manifest.json loaded: the pre-generated VOICEVOX
+  // references (tools/build-references.py) are on this host, so the natural
+  // voice, the karaoke and the same-gender range work with no server.
+  var staticRefsReady = false;
+  // The devoicing shortcut in force ('2', '3', '4', '5+'), or null. Kept for
+  // the session only: it is a practice drill, not a preference.
+  var devoicingFocus = null;
+
   var attemptSeq = 0;
   var attemptAudioUrl = null;
   var attemptAudio = null;
@@ -128,7 +140,48 @@
   // pool -- see that module's header and the learning-progression design
   // spec).
   function pickNextWord() {
+    if (devoicingFocus) {
+      var pool = devoicingPool(devoicingFocus);
+      if (pool.length) return WordSelect.pickWord(pool, 'all');
+    }
     return WordSelect.pickWord(words, SettingsManager.get('level'));
+  }
+
+  // The learner's own voice type, which decides which reference voices the
+  // pitch range is built from, and the voice they hear. Independent: a man
+  // may practise against a female model and is still judged against how men
+  // say the word.
+  function learnerGender() {
+    return SettingsManager.get('learnerGender') === 'male' ? 'male' : 'female';
+  }
+
+  function voiceGender() {
+    return SettingsManager.get('voiceGender') === 'male' ? 'male' : 'female';
+  }
+
+  // The pre-generated references are in use. They are what the karaoke
+  // reads, so turning karaoke off returns to the original bare-word mode
+  // with the browser voice -- unless a live coach is on.
+  function staticRefsActive() {
+    return staticRefsReady && SettingsManager.get('karaoke') !== false;
+  }
+
+  // The learner practises the whole carrier sentence (さくらです), against a
+  // VOICEVOX reference, rather than the bare word.
+  function sentenceMode() {
+    return staticRefsActive() || coachActive();
+  }
+
+  function moraBucket(word) {
+    var n = moraCountFor(word);
+    return n >= 5 ? '5+' : String(n);
+  }
+
+  function devoicingPool(bucket) {
+    if (!staticRefsReady) return [];
+    return words.filter(function (w) {
+      return StaticRefs.hasDevoicing(w) && moraBucket(w) === bucket;
+    });
   }
 
   function moraCountFor(word) {
@@ -183,11 +236,33 @@
     cancelCoachReference();
     currentWord = word;
     els.wordText.textContent = word.word;
-    els.wordReading.textContent = word.reading;
+    renderReading(word);
     renderTargetDiagram();
     resetAttemptUI();
     updateSentenceHint();
     if (SettingsManager.get('autoPlayReference')) playReference();
+  }
+
+  // The reading, with each mora the reference devoices marked: those vowels
+  // are whispered, so the learner can see which ones before they hear them.
+  function renderReading(word) {
+    var devoiced = staticRefsReady ? StaticRefs.devoicedIndices(word) : null;
+    if (!devoiced || !devoiced.length) {
+      els.wordReading.textContent = word.reading;
+      els.wordReading.removeAttribute('title');
+      return;
+    }
+    els.wordReading.textContent = '';
+    PitchDiagram.moraSplit(word.reading).forEach(function (kana, i) {
+      var span = document.createElement('span');
+      span.textContent = kana;
+      if (devoiced.indexOf(i) !== -1) {
+        span.className = 'devoiced-kana';
+        span.title = '無声化 devoiced: whisper this vowel';
+      }
+      els.wordReading.appendChild(span);
+    });
+    els.wordReading.title = '点線の拍は無声化 / dotted morae are devoiced';
   }
 
   // The target diagram. In coach mode the learner says a whole carrier
@@ -200,7 +275,7 @@
     var word = currentWord;
     if (!word) return;
     var levels = targetLevelsFor(word);
-    if (!coachActive()) {
+    if (!sentenceMode()) {
       els.targetDiagram.innerHTML = PitchDiagram.renderSVG(levels, { variant: 'target' });
       return;
     }
@@ -264,7 +339,7 @@
     // natural voice and, unlike a browser voice, it is guaranteed to be
     // saying the accent the learner is actually being scored against. The
     // shared helper also handles falling back to speechSynthesis.
-    if (coachActive()) {
+    if (sentenceMode()) {
       playReferenceLeg(currentWord)
         .catch(function () { /* both routes gone; the note below covers it */ });
       return;
@@ -361,7 +436,7 @@
   // fewer morae than the reference and misalign everything after.
   function updateSentenceHint() {
     if (!els.coachSentenceHint) return;
-    var show = !!(currentWord && coachActive());
+    var show = !!(currentWord && sentenceMode());
     els.coachSentenceHint.hidden = !show;
     if (!show) {
       els.coachSentenceHint.textContent = '';
@@ -400,6 +475,7 @@
     var extra = (attemptContext && attemptContext.seq === seq)
       ? attemptContext
       : { speed: currentSpeed() };
+    extra = Object.assign({}, extra, { learnerGender: learnerGender() });
 
     Coach.submitAttempt(word, blob, coachStyleId, filename, extra)
       .then(function (response) {
@@ -493,6 +569,26 @@
     return coachReferenceAudio.play();
   }
 
+  // The pre-generated reference, in the voice the learner picked. Rendered at
+  // 1.0x only: other speeds are the same clip at a pitch-preserving
+  // playbackRate, which the karaoke timeline is scaled to match.
+  function playStaticReference(word) {
+    if (!coachReferenceAudio) {
+      coachReferenceAudio = new Audio();
+      coachReferenceAudio.preload = 'auto';
+    }
+    var audio = coachReferenceAudio;
+    audio.src = StaticRefs.audioUrl(word, voiceGender());
+    var rate = currentSpeed();
+    // Loading a new src resets playbackRate to defaultPlaybackRate, so both.
+    audio.defaultPlaybackRate = rate;
+    audio.playbackRate = rate;
+    audio.preservesPitch = true;
+    audio.mozPreservesPitch = true;
+    audio.webkitPreservesPitch = true;
+    return audio.play();
+  }
+
   function cancelCoachReference() {
     if (!coachReferenceAudio) return;
     try {
@@ -511,6 +607,13 @@
   // the browser voice instead would compare against audio that was never
   // involved, and could overlap a coach clip still playing.
   function playReferenceLeg(word) {
+    if (staticRefsActive()) {
+      return playStaticReference(word).catch(function () {
+        return ReferenceAudio.readyVoices().then(function () {
+          return ReferenceAudio.speak(word.reading);
+        });
+      });
+    }
     if (coachActive()) {
       return playCoachReference(word).catch(function () {
         // A failed coach clip falls back rather than aborting the compare.
@@ -728,7 +831,7 @@
     //
     // `playPermanentlyUnavailable` only describes the browser voice, so it
     // must not skip the coach reference, which is a different source entirely.
-    var referenceLeg = (playPermanentlyUnavailable && !coachActive())
+    var referenceLeg = (playPermanentlyUnavailable && !sentenceMode())
       ? Promise.resolve(null)
       : withTimeout(playReferenceLeg(word), REFERENCE_TIMEOUT_MS);
 
@@ -778,7 +881,7 @@
   }
 
   function karaokeActive() {
-    return coachActive()
+    return (staticRefsReady || coachActive())
       && SettingsManager.get('karaoke') !== false
       && typeof Karaoke !== 'undefined'
       && typeof LivePitch !== 'undefined'
@@ -839,7 +942,13 @@
     attemptContext = { seq: seq, speed: speed };
     showCoachStatus('カラオケを準備中… / Preparing karaoke…');
 
-    Promise.all([Coach.referenceDetail(word, coachStyleId, speed), LivePitch.load()])
+    // The static reference when it is on this host: it carries the pitch
+    // plans of every voice of the learner's gender, which the karaoke judges
+    // each step against. The live coach's detail is the fallback.
+    var detail = staticRefsReady
+      ? StaticRefs.detail(word, voiceGender(), learnerGender(), speed)
+      : Coach.referenceDetail(word, coachStyleId, speed);
+    Promise.all([detail, LivePitch.load()])
       .then(function (results) {
         if (seq !== attemptSeq) return null;
         var timeline = Karaoke.buildTimeline(results[0], speed);
@@ -992,7 +1101,9 @@
     // that look plausible and are simply wrong. The server segments against
     // the reference's real boundaries, so it is authoritative here; a coach
     // failure reports itself rather than falling back to this.
-    if (coachActive()) return;
+    // A karaoke take with the static references has already been judged in
+    // the karaoke panel; there is no server to hand it to.
+    if (sentenceMode()) return;
 
     var moraCount = moraCountFor(word);
     var segmented = MoraSegment.segmentByMora(trace, moraCount);
@@ -1237,6 +1348,91 @@
     });
   }
 
+  function setVoiceGender(value) {
+    SettingsManager.set('voiceGender', value);
+    if (coachVoices.length) coachStyleId = Coach.pickVoice(coachVoices, value);
+    syncVoiceButtons();
+    syncQuickButtons();
+  }
+
+  // ---- Side panel: quick voice choices and devoicing shortcuts ----
+
+  function syncQuickButtons() {
+    var values = { learnerGender: learnerGender(), voiceGender: voiceGender() };
+    Array.prototype.forEach.call(els.quickVoiceButtons, function (btn) {
+      var active = values[btn.dataset.quick] === btn.dataset.value;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-checked', active ? 'true' : 'false');
+    });
+  }
+
+  function syncDevoicingButtons() {
+    Array.prototype.forEach.call(els.devoicingButtons, function (btn) {
+      var value = btn.dataset.focus;
+      var active = value === 'all' ? !devoicingFocus : devoicingFocus === value;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+      var count = btn.querySelector('.shortcut-count');
+      if (count && value !== 'all') count.textContent = String(devoicingPool(value).length);
+      btn.disabled = value !== 'all' && devoicingPool(value).length === 0;
+    });
+    if (els.devoicingStatus) {
+      els.devoicingStatus.textContent = devoicingFocus
+        ? '無声化のある' + devoicingFocus + '拍の語 / devoicing words, ' + devoicingFocus + ' morae'
+        : 'すべての語 / all words, by your practice level';
+    }
+  }
+
+  function setupSidePanel() {
+    if (!els.sidePanel) return;
+    Array.prototype.forEach.call(els.quickVoiceButtons, function (btn) {
+      btn.addEventListener('click', function () {
+        if (btn.dataset.quick === 'voiceGender') {
+          setVoiceGender(btn.dataset.value);
+        } else {
+          SettingsManager.set('learnerGender', btn.dataset.value);
+          syncQuickButtons();
+        }
+        // Takes effect from the next Play / Record.
+      });
+    });
+    Array.prototype.forEach.call(els.devoicingButtons, function (btn) {
+      btn.addEventListener('click', function () {
+        if (recordingActive) return;
+        var value = btn.dataset.focus;
+        devoicingFocus = (value === 'all' || devoicingFocus === value) ? null : value;
+        syncDevoicingButtons();
+        if (words.length) nextWord();
+      });
+    });
+    syncQuickButtons();
+    syncDevoicingButtons();
+  }
+
+  // Loads the pre-generated references. The quick voice choices are useful
+  // either way (a live coach reads them too); the devoicing shortcuts need
+  // the manifest, so they appear only once it has loaded.
+  function setupStaticRefs() {
+    if (typeof StaticRefs === 'undefined') return Promise.resolve(false);
+    return StaticRefs.load().then(function (ok) {
+      staticRefsReady = ok;
+      if (els.sidePanel) els.sidePanel.classList.toggle('no-refs', !ok);
+      if (!ok) return false;
+      els.settingVoiceRow.hidden = false;
+      els.settingKaraokeRow.hidden = false;
+      els.settingKaraoke.checked = SettingsManager.get('karaoke') !== false;
+      els.settingRateRow.hidden = false;
+      syncRateButtons();
+      syncDevoicingButtons();
+      if (currentWord) {
+        renderReading(currentWord);
+        renderTargetDiagram();
+        updateSentenceHint();
+      }
+      return true;
+    });
+  }
+
   function rateButtons() {
     if (!els.settingRate) return [];
     return Array.prototype.slice.call(els.settingRate.querySelectorAll('.segmented-btn'));
@@ -1292,9 +1488,7 @@
     syncVoiceButtons();
     voiceButtons().forEach(function (btn) {
       btn.addEventListener('click', function () {
-        SettingsManager.set('voiceGender', btn.dataset.value);
-        coachStyleId = Coach.pickVoice(coachVoices, btn.dataset.value);
-        syncVoiceButtons();
+        setVoiceGender(btn.dataset.value);
         // Changing voice invalidates nothing already scored -- the reference
         // is regenerated on the next Play, and the accent it encodes is the
         // same either way, since the server imposes it from words.json
@@ -1305,6 +1499,8 @@
     if (els.settingKaraoke) {
       els.settingKaraoke.addEventListener('change', function () {
         SettingsManager.set('karaoke', els.settingKaraoke.checked);
+        updateSentenceHint();
+        renderTargetDiagram();
       });
     }
 
@@ -1382,6 +1578,7 @@
       els.unsupportedNoticeText.textContent = UNSUPPORTED_MESSAGES[reason] || UNSUPPORTED_MESSAGES['no-media-devices'];
       els.unsupportedNotice.hidden = false;
       els.quiz.hidden = true;
+      if (els.sidePanel) els.sidePanel.hidden = true;
       return;
     }
 
@@ -1390,8 +1587,10 @@
     setupReferenceAudio();
     setupRecording();
     setupPlayback();
-    // Fire-and-forget: the app is fully usable before (and without) this
-    // resolving, so nothing below waits on it.
+    setupSidePanel();
+    // Fire-and-forget: the app is fully usable before (and without) either
+    // resolving, so nothing below waits on them.
+    setupStaticRefs();
     setupCoach();
 
     fetch('data/words.json')
@@ -1411,6 +1610,7 @@
           return;
         }
         nextWord();
+        syncDevoicingButtons();
         els.recordBtn.disabled = false;
       })
       .catch(function () {

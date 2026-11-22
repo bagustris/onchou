@@ -1,4 +1,4 @@
-const CACHE_VERSION = 'onchou-v24';
+const CACHE_VERSION = 'onchou-v25';
 
 // The whole app shell plus data/words.json are precached -- unlike jed/
 // kotoba (which have large on-demand data/ trees), onchou's entire dataset
@@ -14,6 +14,7 @@ const CORE_ASSETS = [
   'js/pitch-diagram.js',
   'js/reference-audio.js',
   'js/coach.js',
+  'js/static-refs.js',
   'js/live-pitch.js',
   'js/pcm-tap-worklet.js',
   'js/karaoke.js',

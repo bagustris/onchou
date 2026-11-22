@@ -280,6 +280,35 @@ def test_attempt_is_judged_against_every_voice_of_the_chosen_gender() -> None:
     assert got["range_style_ids"] == [10007, 10005], got["range_style_ids"]
 
 
+def test_learner_gender_picks_the_range_and_the_alignment_voice() -> None:
+    """A man who listens to a female voice is still aligned against, and
+    judged by the range of, the male voices."""
+    try:
+        client, _ = _client()
+    except Exception as exc:  # noqa: BLE001
+        return _skip(f"test client unavailable ({exc})")
+
+    def send(style, gender):
+        _StubOrchestrator.last_attempt = None
+        response = client.post(
+            "/api/attempt",
+            data={"word": "猫", "reading": "ねこ", "accentNum": "1", "styleId": str(style),
+                  "learnerGender": gender},
+            files={"audio": ("a.wav", b"RIFF0000WAVE", "audio/wav")},
+        )
+        return response, _StubOrchestrator.last_attempt
+
+    _, got = send(10005, "male")
+    assert got["style_id"] == 10001, got["style_id"]
+    assert got["range_style_ids"] == [10001, 10000], got["range_style_ids"]
+    _, got = send(10001, "male")
+    assert got["style_id"] == 10001 and got["range_style_ids"] == [10001, 10000]
+    _, got = send(10001, "female")
+    assert got["style_id"] == 10005 and got["range_style_ids"] == [10005, 10007]
+    response, got = send(10005, "robot")
+    assert response.status_code == 422 and got is None, response.status_code
+
+
 def test_same_gender_styles_cover_the_group_with_the_choice_first() -> None:
     from server.voices import same_gender_style_ids
     voices = [

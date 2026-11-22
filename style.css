@@ -1085,3 +1085,140 @@ main.tutorial {
   opacity: 0.75;
 }
 .pitch-kana-context { opacity: 0.4; }
+
+/* ---- Side panel: quick voice choices and the devoicing drill ---------- */
+
+.side-panel {
+  margin-top: 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.side-group {
+  background: var(--card-bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 1rem;
+}
+
+.side-title {
+  margin: 0 0 0.6rem;
+  font-size: 1rem;
+  display: flex;
+  align-items: baseline;
+  gap: 0.5rem;
+}
+
+.side-title span,
+.side-label span {
+  font-size: 0.7rem;
+  font-weight: normal;
+  color: #8a8378;
+}
+
+.side-label {
+  margin: 0.7rem 0 0.35rem;
+  font-size: 0.85rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+}
+
+.side-label:first-of-type { margin-top: 0; }
+
+.side-hint {
+  margin: 0 0 0.6rem;
+  font-size: 0.75rem;
+  color: #8a8378;
+}
+
+.side-hint:last-child { margin: 0.6rem 0 0; }
+
+.shortcut-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.4rem;
+}
+
+.shortcut-btn {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.4rem;
+  padding: 0.55rem 0.7rem;
+  font-size: 0.95rem;
+  font-weight: bold;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--fg);
+  cursor: pointer;
+  min-height: 44px;
+}
+
+.shortcut-btn span {
+  font-size: 0.7rem;
+  font-weight: normal;
+  color: #8a8378;
+}
+
+.shortcut-btn:hover:not(:disabled),
+.shortcut-btn:focus-visible {
+  border-color: var(--accent);
+}
+
+.shortcut-btn.active {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.shortcut-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.shortcut-all {
+  width: 100%;
+  margin-top: 0.4rem;
+}
+
+.side-panel.no-refs .devoicing-group { display: none; }
+
+/* A mora the reference devoices: its vowel is whispered. */
+.devoiced-kana {
+  border-bottom: 2px dotted var(--accent-learner);
+  color: var(--accent-learner);
+}
+
+/* Beside the card on a wide screen, below it on a phone. */
+@media (min-width: 900px) {
+  main {
+    max-width: 800px;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 260px;
+    gap: 1rem;
+    align-items: start;
+  }
+  main > #unsupported-notice,
+  main > #quiz { grid-column: 1; }
+  .side-panel {
+    grid-column: 2;
+    margin-top: 0;
+    position: sticky;
+    top: 1rem;
+  }
+}
+
+.side-credit,
+.about-credit {
+  margin: 0;
+  font-size: 0.7rem;
+  color: #8a8378;
+  text-align: center;
+}
+
+.about-credit span {
+  display: block;
+}
+
