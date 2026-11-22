@@ -230,6 +230,8 @@ rise or fall between syllables passes if it falls anywhere within what those
 voices do, give or take 2 semitones. That is all six female voices, or all
 three male ones. Two natural voices often shape the same accent differently,
 so judging against one of them flagged correct speech far too often.
+Your pitch is also lightly smoothed, over 20 ms, before it is measured.
+This takes out the small frame-to-frame wobble every voice has.
 
 **Not every wrong accent shows up.** This test used the engine's voices,
 each one in turn playing the learner and left out of its own range. About 1

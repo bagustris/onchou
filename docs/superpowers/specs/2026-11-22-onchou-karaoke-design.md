@@ -467,3 +467,33 @@ gender:
    test. The range is slightly wider, so the false-alarm rate should come
    out a little under the figures above.
 
+
+## Learner pitch smoothing (20 ms) on top of the same-gender range
+
+The learner's F0 is now smoothed before each mora's pitch is read:
+`analyze.smooth_f0`, used in `score._measure_mora`.
+
+- **Method.** A Gaussian over sigma 20 ms, applied in semitones. Interior
+  dropouts shorter than 80 ms are bridged.
+- **Raw contour still decides voicing.** Whether a mora is voiced, and every
+  devoicing call, still come from the raw contour. So bridging a gap cannot
+  hide a whispered vowel. `test_smoothing_never_hides_a_devoiced_mora`
+  pins this.
+
+Measured through the app's own scorer: same-gender range, 30 held-out verbs,
+leave-one-voice-out, tolerance 2.0 st.
+
+| Smoothing | Women: correct flagged / wrong caught | Men: correct flagged / wrong caught |
+|---|---|---|
+| none | 13% / 49% | 21% / 66% |
+| **20 ms (shipped)** | **12% / 49%** | **20% / 65%** |
+| 40 ms | 10% / 45% | 29% / 68% |
+
+The gain is small. Most of the cross-voice false alarms were already
+removed by the range itself. 40 ms was rejected because it blurs a real
+accentual drop across the mora boundary: a 4 st fall shrinks to about
+3.4 st on a 140 ms mora. That raised men's false alarms.
+
+The rejected male-character experiment is documented on branch
+`feat/male-character-voices`, in
+`docs/reports/2026-11-22-male-character-voices.md`.

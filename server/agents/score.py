@@ -25,7 +25,7 @@ import numpy as np
 from ..accent import accent_type, mora_count
 from ..models import Alignment, AsrResult, Evidence, KaraokeTiming, LearnerMora, Reference
 from .align import AlignmentResult
-from .analyze import FRAME_S, Features
+from .analyze import FRAME_S, Features, smooth_f0
 
 # A fall smaller than this is within normal wobble and is not an accent
 # nucleus. Japanese accentual drops are large; 3 semitones is a conservative
@@ -93,9 +93,13 @@ def score(
 
     median_f0 = _median_f0(learner.f0)
     rate = _speaking_rate(learner, reference)
+    # The per-mora pitch is read from the smoothed contour; whether a mora is
+    # voiced at all, and every devoicing call, still comes from the raw one,
+    # so bridging a short gap can never hide a devoiced vowel.
+    pitch_f0 = smooth_f0(learner.f0)
 
     measures = [
-        _measure_mora(learner, boundaries[i], reference.moras[i], median_f0, rate)
+        _measure_mora(learner, boundaries[i], reference.moras[i], median_f0, rate, pitch_f0)
         for i in range(n_moras)
     ]
 
@@ -423,19 +427,27 @@ def _measure_mora(
     ref_mora,
     median_f0: float | None,
     rate: float,
+    pitch_f0: np.ndarray | None = None,
 ) -> dict:
     start_s, end_s = bounds
     window = _frames_in(learner, start_s, end_s)
 
     f0 = learner.f0[window]
-    voiced = f0[~np.isnan(f0)]
+    is_voiced = ~np.isnan(f0)
+    voiced = f0[is_voiced]
     voiced_ratio = float(voiced.size / max(f0.size, 1))
 
     rel_semitones = None
     level = "unclear"
     if (median_f0 and voiced_ratio >= MIN_VOICED_RATIO
             and voiced.size >= MIN_VOICED_FRAMES):
-        mora_f0 = float(np.median(voiced))
+        source = voiced
+        if pitch_f0 is not None:
+            smoothed = pitch_f0[window][is_voiced]
+            smoothed = smoothed[~np.isnan(smoothed)]
+            if smoothed.size:
+                source = smoothed
+        mora_f0 = float(np.median(source))
         rel_semitones = 12.0 * float(np.log2(mora_f0 / median_f0))
         level = "H" if rel_semitones >= 0 else "L"
 

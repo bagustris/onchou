@@ -655,6 +655,46 @@ def test_step_ranges_follow_the_reference_devoicing_mask() -> None:
     assert score_mod._step_ranges(reference, [], 4) == [None] * 4
 
 
+def test_smoothing_removes_jitter_but_keeps_silence_and_level() -> None:
+    """smooth_f0 averages frame-to-frame wobble away, keeps a steady pitch
+    where it is, bridges only short dropouts, and never invents pitch across
+    a real gap."""
+    rng = np.random.default_rng(0)
+    steady = 200.0 * 2 ** (rng.normal(0.0, 0.5, 60) / 12)   # +-0.5 st jitter
+    f0 = np.concatenate([steady, np.full(3, np.nan), steady, np.full(30, np.nan), steady])
+    out = analyze.smooth_f0(f0)
+
+    def spread(values):
+        st = 12 * np.log2(values[~np.isnan(values)])
+        return float(np.std(np.diff(st)))
+
+    assert spread(out[:60]) < spread(f0[:60]) / 3, (spread(out[:60]), spread(f0[:60]))
+    assert abs(12 * np.log2(np.nanmedian(out[:60]) / 200.0)) < 0.3
+    # A 30 ms dropout is bridged; a 300 ms gap stays unvoiced.
+    assert not np.isnan(out[60:63]).any(), out[60:63]
+    assert np.isnan(out[123:153]).all(), out[123:153]
+    # Too little to smooth: returned unchanged.
+    tiny = np.array([np.nan, 180.0, np.nan])
+    assert np.array_equal(np.isnan(analyze.smooth_f0(tiny)), np.isnan(tiny))
+
+
+def test_smoothing_never_hides_a_devoiced_mora() -> None:
+    """Voicing and devoicing are read from the raw contour: a bridged gap
+    inside a whispered vowel must not make it look voiced."""
+    vowels = ["a", "i", "o"]
+    levels = ["H", "H", "L"]
+    ref_samples, ref_bounds = synth.word(list(zip(vowels, levels)), devoiced_indices=(1,))
+    reference = _reference(ref_bounds, levels, accent_num=2, devoiced=(1,))
+    ref_features = _features(ref_samples)
+    samples, _ = synth.word(list(zip(vowels, levels)), devoiced_indices=(1,))
+    learner = _features(samples)
+    evidence = score_mod.score(
+        word="w", reference=reference, learner=learner,
+        alignment=align_mod.align(learner, ref_features, ref_bounds),
+    )
+    assert evidence.moras[1].devoiced is True, evidence.moras[1]
+
+
 def _main() -> int:
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
     failed = 0

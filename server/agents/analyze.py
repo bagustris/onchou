@@ -67,6 +67,66 @@ class Features:
         return max(0.0, self.end_s - self.start_s)
 
 
+# Learner pitch smoothing (agents/score.py). A Gaussian removes the
+# frame-to-frame jitter one voice has and another does not, before it reaches
+# the per-mora pitch. Short interior dropouts (under 80 ms) are bridged so a
+# tracker blip mid-vowel does not split a contour; longer gaps are real
+# silence or devoicing and stay unvoiced.
+#
+# 20 ms, measured through the shipped same-gender range on 30 held-out verbs
+# at 2.0 st (correct flagged / wrong caught): women 13%/49% -> 12%/49%, men
+# 21%/66% -> 20%/65%. 40 ms was worse for men (29%/68%): wide enough to
+# blur a real accentual drop across the mora boundary, shrinking a 4 st fall
+# to about 3.4 st on a 140 ms mora.
+SMOOTH_SIGMA_S = 0.02
+SMOOTH_BRIDGE_S = 0.08
+
+
+def smooth_f0(
+    f0: np.ndarray, sigma_s: float = SMOOTH_SIGMA_S, bridge_s: float = SMOOTH_BRIDGE_S,
+) -> np.ndarray:
+    """Gaussian-smoothed F0 in Hz, smoothed in semitones, NaN kept where unvoiced.
+
+    Smoothing happens on a log scale because pitch is perceived that way: a
+    straight average in Hz would pull a fall towards its higher end. Only
+    voiced frames (plus bridged short gaps) contribute, normalised by the
+    kernel weight actually present, so the contour is not dragged towards
+    zero at the edges of a voiced stretch.
+    """
+    f0 = np.asarray(f0, dtype=float)
+    voiced = ~np.isnan(f0)
+    if voiced.sum() < 3 or sigma_s <= 0:
+        return f0.copy()
+
+    index = np.arange(f0.size)
+    semitones = np.full(f0.size, np.nan)
+    semitones[voiced] = 12.0 * np.log2(f0[voiced])
+    filled = np.interp(index, index[voiced], semitones[voiced])
+
+    keep = voiced.copy()
+    max_gap = bridge_s / FRAME_S
+    gap_start: int | None = None
+    for i in range(f0.size):
+        if not voiced[i] and gap_start is None:
+            gap_start = i
+        elif voiced[i] and gap_start is not None:
+            # Interior gaps only: a gap touching the start has no voiced
+            # frame before it to bridge from.
+            if gap_start > 0 and (i - gap_start) < max_gap:
+                keep[gap_start:i] = True
+            gap_start = None
+
+    sigma = sigma_s / FRAME_S
+    radius = int(3 * sigma) + 1
+    kernel = np.exp(-0.5 * (np.arange(-radius, radius + 1) / sigma) ** 2)
+    weight = np.convolve(keep.astype(float), kernel, mode="same")
+    total = np.convolve(np.where(keep, filled, 0.0), kernel, mode="same")
+    out = np.full(f0.size, np.nan)
+    ok = keep & (weight > 1e-9)
+    out[ok] = 2.0 ** (total[ok] / weight[ok] / 12.0)
+    return out
+
+
 def decode_audio(data: bytes) -> np.ndarray:
     """Decode arbitrary uploaded audio to mono float32 at 16 kHz.
 
