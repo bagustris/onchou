@@ -21,10 +21,25 @@ the learner's mic input, extracts an F0 contour client-side (no ML model,
 no server), and compares the resulting per-mora high/low pattern against
 the word's known target pattern.
 
-The authoritative design contract is
-`docs/superpowers/specs/2026-09-04-onchou-pitch-accent-trainer-design.md` —
-read it before making structural changes; this file is a short pointer, not
-a substitute.
+The authoritative design contract is split across three specs — read them
+before making structural changes; this file is a short pointer, not a
+substitute:
+
+- `docs/superpowers/specs/2026-09-04-onchou-pitch-accent-trainer-design.md`
+  for the static app. Still authoritative for everything the browser does.
+- `docs/superpowers/specs/2026-11-22-onchou-karaoke-design.md` for the
+  coach-only pitch-accent mode and the speech-rate setting: why live scoring
+  compares steps rather than levels, why every time tolerance scales with
+  1/speed, and why aubio lives in `third-party/` (and what its GPL licence
+  means).
+- `docs/superpowers/specs/2026-09-16-onchou-tts-coach-design.md` for the
+  optional server-side coach. **This one deliberately retires the older
+  spec's "staying serverless is a hard requirement" constraint**, which now
+  scopes to the static tier only.
+
+The static app must keep working with no server at all: the same tree is
+deployed both to GitHub Pages, where no API exists, and inside the Space's
+container, where one does.
 
 ## Running locally
 
@@ -45,6 +60,44 @@ under `js/__tests__/`, matching jed's style (no framework):
 ```bash
 for f in js/__tests__/*-test.js; do node "$f"; done
 ```
+
+### The coach (optional server)
+
+`server/` is a FastAPI app that serves the static site *and* an API from one
+origin, plus a VOICEVOX Nemo engine as a child process. It is deployed as a
+Docker Hugging Face Space (`tools/deploy-space.sh`) or self-hosted
+(`docker-compose.yml`). None of it is involved in the GitHub Pages build.
+
+Its Python tests need no framework and run standalone:
+
+```bash
+python server/tests/test_accent.py     # notation, mappings, browser cross-check
+python server/tests/test_pipeline.py   # DSP: alignment, scoring, feedback
+python server/tests/test_reference.py  # accent override + orchestrator, stub engine
+python server/tests/test_api.py        # endpoint validation and limits, no engine
+
+# Against a real engine. Skips cleanly when none is running -- but run it
+# before trusting any scoring change: every scoring bug so far was caught
+# here and by nothing else, because synthetic speech cannot expose a wrong
+# assumption about real speech.
+docker run -d -p 127.0.0.1:50121:50121 voicevox/voicevox_nemo_engine:cpu-latest
+VOICEVOX_URL=http://127.0.0.1:50121 python server/tests/test_live_engine.py
+```
+
+`praat-parselmouth` is not optional in practice. `librosa.pyin` is wired as a
+fallback, but without Praat a synthesized atamadaka word loses voicing on its
+falling mora and the accent becomes undetectable — the failure is quiet and
+looks like a scoring bug.
+
+`test_accent.py` cross-checks the Python mora-split and H/L rules against
+`js/pitch-diagram.js` over all of `data/words.json` — the server and the
+browser must agree on what "mora 3" means, or per-mora feedback points at a
+different syllable than the diagram highlights. If you change either
+implementation, that test is the one that catches the drift.
+
+`sw.js` must never cache `/api/*`: its fetch handler is
+stale-while-revalidate for every same-origin GET, and the API is same-origin
+inside the container. A cached `/api/health` reports a dead engine as alive.
 
 **Service worker caching**: `sw.js`'s `CORE_ASSETS` list is the app shell.
 If you add or rename a file under `js/` or `data/`, update that list too,
@@ -186,6 +239,51 @@ dependency order, each an IIFE-scoped global:
    from a keyboard activation, which reports `0`) — without that, the
    Space-to-record shortcut's own focus guard sees that button still
    focused and re-activates IT instead of toggling Record.
+
+9. `js/live-pitch.js` (`LivePitch`) — streaming F0 tracker for the pitch-accent mode
+   mode: aubio's `yinfast` (WebAssembly, lazily loaded from
+   `third-party/aubiojs/`) on every 10.7 ms hop, with PitchDetect's own
+   estimator as the silent fallback. Pure and Node-tested against both
+   backends. Fed by `js/pcm-tap-worklet.js`, an AudioWorklet that streams
+   every mic sample (loaded via `audioWorklet.addModule`, never a script
+   tag). `PitchDetect.startRecording` takes `opts.tracker` / `opts.onFrame` /
+   `opts.maxDurationMs` for this; without them it behaves exactly as before.
+9b. `js/static-refs.js` (`StaticRefs`) — the pre-generated VOICEVOX
+    references in `data/refs/` (built by `tools/build-references.py` against
+    the Nemo Docker engine; committed output, like `data/words.json`). Gives
+    the reference audio URL per voice, the per-mora detail at any speed
+    (times ÷ speed; the clip plays at a pitch-preserving `playbackRate`),
+    `range_rels` (pitch plans of every voice of the LEARNER's gender) and
+    the devoicing manifest. With it, `app.js`'s `sentenceMode()` is on
+    whenever pitch-accent mode is on, with no server at all. The side panel's quick
+    buttons set `learnerGender` (range voices) and `voiceGender` (heard
+    voice) independently; its devoicing drill draws only devoicing words of
+    2, 3, 4 or 5+ morae.
+10. `js/karaoke.js` (`Karaoke`) — the pitch-accent timeline (count-in, then a
+    time bar from −tolerance to the reference's end + tolerance, all
+    durations ÷ speed), the live hop scorer (step-based, same 2.0 st
+    tolerance as the server), and a canvas/DOM view. Timeline and scorer are
+    pure and tested; `createView` is browser-verified. `app.js` runs a take
+    with it when `karaokeActive()`: coach on, `karaoke` setting on. The
+    scorer judges each take on the reference's timeline (start-shifted live,
+    start+end aligned at the end, outlier hops dropped first); the word's morae
+    are judged AND counted (every one, reached or not; devoiced/っ morae are
+    right when kept quiet), the mora after the word is judged but NOT counted
+    (`counted` vs `scored` in the timeline; on the server the verdict uses it
+    but `_agreement` counts the word only), and the rest of the frame is
+    never judged. Treating the frame mora as always correct was tried and
+    cost 40% of wrong-accent detection -- see the spec. Read the pitch-accent spec's addendum before changing any of
+    that -- each piece exists because a real-browser run failed without it.
+
+`data/words.json` entries carry `wordClass` (noun, verb-u, verb-ru,
+verb-irr, adj-i, adj-na, adj-pre, adv, expr) and `pos`, the carrier-frame
+key derived from it (verb/prenominal -> 〜こと, other -> 〜です). Both come
+from `tools/annotate-pos.py`; fix tagger mistakes in its `OVERRIDES`, never
+by hand in the JSON.
+
+`third-party/` holds vendored runtime libraries, each with its licence files
+and a `NOTICE.md` (version, SHA-256, provenance). Nothing in it is required:
+every caller falls back when it fails to load.
 
 `tutorial/index.html` is a static prose page (linked from the settings
 About block, served at `/onchou/tutorial`) explaining moras, the accent

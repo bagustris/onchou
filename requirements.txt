@@ -1,0 +1,31 @@
+# Server-side coach dependencies. The static app has none and never will --
+# this file is only installed inside the container.
+#
+# The VOICEVOX Nemo engine's own requirements are deliberately NOT listed
+# here: it pins its own FastAPI/numpy versions and is installed into a
+# separate virtualenv by the Dockerfile, then launched as a subprocess. Sharing
+# one environment between the two would make every engine upgrade a
+# dependency negotiation with librosa.
+
+fastapi==0.115.6
+uvicorn[standard]==0.34.0
+# Required by FastAPI for multipart/form-data, which is how attempt audio
+# arrives. Without it the upload endpoint 500s at import time rather than
+# at request time, so it is a hard dependency, not an optional one.
+python-multipart==0.0.20
+httpx==0.28.1
+pydantic==2.10.4
+
+numpy==2.2.1
+scipy==1.15.0
+librosa==0.10.2.post1
+soundfile==0.13.0
+# Praat, for F0. Chosen over pyworld because the repo's own evaluation plan
+# names Praat as the reference extractor to benchmark against, so the shipped
+# server and the future evaluation measure F0 the same way by construction.
+praat-parselmouth==0.4.5
+
+# Local LLM judge. Installed from the prebuilt CPU wheel index in the
+# Dockerfile -- building this from source adds many minutes to every image
+# build for no benefit on a CPU-only Space.
+llama-cpp-python==0.3.5

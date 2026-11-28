@@ -1,4 +1,13 @@
 .specstory/
 .claude/
 
+# Server-side coach (server/). The static app still has no toolchain.
 __pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Local model weights: the Dockerfile fetches these at build time and they
+# are far too large to ever belong in the repo.
+models/
+*.gguf

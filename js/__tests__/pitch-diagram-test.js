@@ -7,7 +7,8 @@
 // design spec's data-build step applies) — matching jed's plain-assert,
 // no-framework test style.
 const assert = require('assert');
-const { moraSplit, pitchLevels } = require('../pitch-diagram.js');
+const PitchDiagram = require('../pitch-diagram.js');
+const { moraSplit, pitchLevels } = PitchDiagram;
 
 let pass = 0, fail = 0;
 function eq(desc, got, expected) {
@@ -61,6 +62,25 @@ eq('pitchLevels nakadaka 卵 たまご (2, 3 morae)',
 eq('pitchLevels odaka 弟 おとうと (4, 4 morae)',
   pitchLevels(4, 4),
   ['L', 'H', 'H', 'H', 'L']);
+
+// さくらです in coach mode: word + scored で (hollow) + unscored す
+// (context). Only the scored part is on the solid line; す is a context dot
+// on a dashed segment, and every mora gets its kana.
+{
+  const svg = PitchDiagram.renderSVG(['L', 'H', 'H', 'H', 'H'], {
+    variant: 'target', context: 1, kana: ['さ', 'く', 'ら', 'で', 'す'],
+  });
+  eq('context: one context dot', (svg.match(/pitch-dot-context/g) || []).length, 1);
+  eq('context: the scored frame mora is still the hollow trailing dot',
+    (svg.match(/pitch-dot-trailing/g) || []).length, 1);
+  eq('context: a dashed segment exists', /pitch-line-context/.test(svg), true);
+  eq('context: five kana labels', (svg.match(/class="pitch-kana/g) || []).length, 5);
+  eq('context: す is labelled as context', /pitch-kana pitch-kana-context[^>]*>す</.test(svg), true);
+  // Without the options the static app's diagram is unchanged.
+  const plain = PitchDiagram.renderSVG(['L', 'H', 'H', 'H']);
+  eq('no context option: no context dots or labels',
+    /pitch-dot-context|pitch-kana/.test(plain), false);
+}
 
 console.log(`pitch-diagram: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

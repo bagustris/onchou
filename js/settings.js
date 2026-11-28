@@ -23,7 +23,35 @@ var SettingsManager = (function () {
   // + が instead of the bare word, so heiban/odaka become distinguishable
   // and scoreable -- see the particle-mode design spec) hidden until a
   // learner opts in, same precedent as showContour.
-  var DEFAULTS = { autoPlayReference: false, showContour: false, level: 'all', particleMode: false };
+  // coachEnabled defaults to false: the coach sends the learner's recording
+  // off the device to be analysed, and that should be an explicit choice
+  // rather than something an update quietly turns on. The setting is only
+  // shown at all when a coach backend is actually reachable.
+  // voiceGender defaults to 'female' purely because it is the first voice
+  // VOICEVOX Nemo lists; it is not a default worth attaching meaning to, and
+  // matching it to the learner's own range is what actually matters (a large
+  // pitch gap between learner and reference degrades the alignment).
+  // karaoke (the pitch-accent mode) defaults to true, unlike coachEnabled: it changes how a take is
+  // recorded, not where it goes, and it only ever takes effect once the
+  // learner has already opted into the coach (it needs the reference's
+  // timing). A learner who turned the coach on gets the guided mode without
+  // hunting for a second switch, and can turn it off.
+  // speechRate defaults to 1.0, VOICEVOX's natural tempo. It drives both
+  // the reference's speedScale and every pitch-accent tolerance (js/karaoke.js).
+  var DEFAULTS = {
+    autoPlayReference: false,
+    showContour: false,
+    level: 'all',
+    coachEnabled: false,
+    voiceGender: 'female',
+    // The learner's own voice type, chosen in the side panel. Decides which
+    // reference voices the pitch range is built from; voiceGender above is
+    // only the voice they hear.
+    learnerGender: 'female',
+    karaoke: true,
+    speechRate: 1.0,
+    particleMode: false,
+  };
 
   function load() {
     try {
