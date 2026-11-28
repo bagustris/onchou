@@ -211,7 +211,7 @@ def test_slower_reference_timing_matches_the_audio_actually_rendered() -> None:
 
     The timings are derived from the query, so if the engine scaled something
     we did not (or vice versa) the reported duration would drift away from the
-    real audio -- invisible in the numbers, and every karaoke boundary wrong.
+    real audio -- invisible in the numbers, and every pitch-accent boundary wrong.
     """
     if not AVAILABLE:
         print("  skipped: no engine")

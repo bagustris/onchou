@@ -272,12 +272,12 @@
     var slot = state;
 
     // Both paths keep the browser's default processing (noise suppression,
-    // echo cancellation, gain control). Turning it off for the karaoke was
+    // echo cancellation, gain control). Turning it off for the pitch-accent mode was
     // tried: the live tracker liked it, but the same stream is what the
     // MediaRecorder sends to the coach, and without noise suppression the
     // quiet tail after the speech survived the server's -40 dB trim, made the
     // take look 1.3x longer than the reference, and got its alignment
-    // rejected. The karaoke handles onset glitches itself instead (see
+    // rejected. The pitch-accent mode handles onset glitches itself instead (see
     // OUTLIER_ST in js/karaoke.js).
     return root.navigator.mediaDevices.getUserMedia({ audio: true }).then(
       function (stream) {
@@ -311,11 +311,11 @@
         }
 
         // opts.preRollMs: the mic is open but nothing is kept for this long
-        // (the karaoke's count-in). Frames before it are dropped, frame time
+        // (the pitch-accent mode's count-in). Frames before it are dropped, frame time
         // zero is its end, and elapsedMs() reads negative until then. The mic
         // still opens up front: a fresh stream's first few hundred ms carry
         // the device's start-up click and the gain control settling, which
-        // the tracker heard as voice and the karaoke took for an early start.
+        // the tracker heard as voice and the pitch-accent mode took for an early start.
         var preRollMs = (typeof opts.preRollMs === 'number' && opts.preRollMs > 0) ? opts.preRollMs : 0;
         var recorderTimeoutId = null;
 
@@ -374,7 +374,7 @@
         var stopTimeoutId = null;
         var stopped = false;
 
-        // Optional streaming path, used by the karaoke mode (see
+        // Optional streaming path, used by the pitch-accent mode (see
         // js/live-pitch.js). `opts.tracker(sampleRate)` returns an object
         // whose push(samples) yields {tMs, hz} frames; when one is given the
         // capture switches from polling the AnalyserNode to a sample tap, so
@@ -491,7 +491,7 @@
         }
 
         // How much audio the MediaRecorder had already captured when frame
-        // time zero began. The karaoke tells the server where in the
+        // time zero began. The pitch-accent mode tells the server where in the
         // *recording* speech was cued, and the recording starts a little
         // before frame time zero: before the tap without a pre-roll
         // (addModule is asynchronous), RECORDER_HEAD_START_MS before the end
@@ -637,7 +637,7 @@
 
   // Milliseconds since frame time zero of the live recording, on the same
   // clock its frames are stamped with; null when nothing is recording. Lets
-  // the karaoke drive its cursor from the audio clock instead of from a
+  // the pitch-accent mode drive its cursor from the audio clock instead of from a
   // second, drifting timer of its own.
   function elapsedMs() {
     return state && typeof state.elapsedMs === 'function' ? state.elapsedMs() : null;

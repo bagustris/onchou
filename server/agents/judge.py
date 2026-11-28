@@ -218,7 +218,7 @@ def _build_prompt(evidence: Evidence, base: Verdict) -> str:
     if evidence.karaoke is not None:
         k = evidence.karaoke
         lines.append(
-            f"Karaoke timing: onset {k.onset_offset_s:+.2f}s, end {k.end_offset_s:+.2f}s "
+            f"Pitch-accent mode timing: onset {k.onset_offset_s:+.2f}s, end {k.end_offset_s:+.2f}s "
             f"(tolerance {k.tolerance_s:.2f}s), issue={k.issue}"
         )
     if base.mora_notes:

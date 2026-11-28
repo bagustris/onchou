@@ -70,7 +70,7 @@ class Orchestrator:
         """Full pipeline for one recorded or uploaded attempt.
 
         `karaoke` is (lead_in_s, tolerance_s) when the recording was made
-        against the karaoke time bar.
+        against the pitch-accent time bar.
 
         `range_style_ids` are the voices of the reference's gender; each
         pitch step is judged against the range they span (agents/score.py).

@@ -1,9 +1,9 @@
-// live-pitch.js -- streaming F0 tracker for the karaoke mode, backed by aubio
+// live-pitch.js -- streaming F0 tracker for the pitch-accent mode, backed by aubio
 // (third-party/aubiojs, WebAssembly) with onchou's own autocorrelation
 // estimator as the fallback.
 //
 // Why a second tracker at all, when js/pitch-detect.js already estimates F0:
-// the karaoke mode colours every hop green or red *while the learner is
+// the pitch-accent mode colours every hop green or red *while the learner is
 // speaking*, so a wrong frame is seen immediately rather than averaged away
 // into a per-mora median. That needs a tracker that sees every sample once
 // (see js/pcm-tap-worklet.js) and reports a confidence that actually
@@ -14,7 +14,7 @@
 // Loading aubio is best-effort. If the script is missing (someone deleted
 // third-party/aubiojs over its GPL licence), fails to compile, or the browser
 // has no WebAssembly, every tracker silently uses PitchDetect's estimator
-// instead. The karaoke still works; it is only less exact.
+// instead. The pitch-accent mode still works; it is only less exact.
 //
 // The tracker itself is pure (no DOM, no Web Audio) and runs in Node, which
 // is how js/__tests__/live-pitch-test.js checks it against synthetic tones
@@ -30,7 +30,7 @@
 
   // Same plausible-voice bounds as js/pitch-detect.js, widened slightly at
   // the top: a high female voice on an emphatic H mora reaches 450 Hz, and
-  // the karaoke shows that frame rather than dropping it.
+  // the pitch-accent mode shows that frame rather than dropping it.
   var MIN_HZ = 70;
   var MAX_HZ = 500;
 
@@ -93,7 +93,7 @@
       .then(function (mod) {
         // A failed load is not cached as a permanent failure in the promise:
         // the next call retries, since the usual cause is a flaky network on
-        // the very first karaoke attempt.
+        // the very first pitch-accent attempt.
         if (!mod) aubioPromise = null;
         return mod;
       });
@@ -131,7 +131,7 @@
   // `tMs` is the centre of the analysis window on the sample clock, measured
   // from the first sample pushed. It is derived from the sample count rather
   // than from wall-clock time, so a busy main thread delays frames but never
-  // shifts them in time -- which is what keeps the karaoke's green/red
+  // shifts them in time -- which is what keeps the pitch-accent mode's green/red
   // colouring attached to the right syllable.
   //
   // opts.estimate(samples, sampleRate) -> hz|null is the fallback estimator.

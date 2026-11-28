@@ -51,7 +51,7 @@ function reference(speed = 1.0) {
 }
 
 // Synthesises capture frames on the RECORDING clock, every 10 ms across the
-// whole window, from a pitch function of karaoke time (semitones re 100 Hz,
+// whole window, from a pitch function of pitch-accent time (semitones re 100 Hz,
 // or null for unvoiced).
 function frames(timeline, stAt) {
   const out = [];

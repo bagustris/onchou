@@ -358,7 +358,7 @@ def _karaoke_issue(evidence: Evidence) -> str | None:
 
 
 def _karaoke_notes(evidence: Evidence) -> list[MoraNote]:
-    """One note when the learner missed the karaoke time bar.
+    """One note when the learner missed the pitch-accent time bar.
 
     Early and late are about where speech began, so they hang on the first
     mora; the rest describe the end or the pace and hang on the last judged

@@ -1,4 +1,4 @@
-// karaoke.js -- the karaoke practice mode: the learner reads the carrier
+// karaoke.js -- the pitch-accent practice mode: the learner reads the carrier
 // sentence's hiragana off a moving lyric line while their live pitch is drawn
 // against the reference's per-mora pitch bars, each hop turning the bar it
 // lands on green (within tolerance) or red (outside it).
@@ -16,7 +16,7 @@
 //
 //   mic open:   |-- count-in --|-m-|====== speech ======|-m-|
 //   recording:                 |-m-|====== speech ======|-m-|
-//   karaoke t:  -countIn-m     -m  0                    span span+m
+//   bar t:      -countIn-m     -m  0                    span span+m
 //
 // The bar and the recording are the reference's speech region plus a small
 // margin m either side (BASE_BAR_MARGIN_S, 0.15 s at 1.0x).
@@ -27,8 +27,8 @@
 // The timing tolerance (early/late, alignment shift) is separate from the
 // bar and still applies.
 //
-// The time bar runs from -tol to span+tol: "zero minus tolerance" to "the
-// TTS audio's end plus tolerance". Every tolerance is a duration, so each one
+// The time bar runs from -m to span+m: "zero minus the margin" to "the
+// TTS audio's end plus the margin". Every tolerance is a duration, so each one
 // scales with 1/speed. A learner practising at 0.75x is speaking every mora
 // 1.33x longer, and holding them to the 1.0x slack would penalise exactly
 // the slowed-down practice the speed setting exists for.
@@ -120,7 +120,7 @@
     return Math.round(value * 1000) / 1000;
   }
 
-  // Builds the karaoke timeline from the server's Reference JSON. The
+  // Builds the pitch-accent timeline from the server's Reference JSON. The
   // reference's times are already scaled for its speed by the server, so
   // only the tolerances are derived here.
   function buildTimeline(reference, speed) {
@@ -548,7 +548,7 @@
     // The carrier frame (です, こと) is always 'given': treated as correct,
     // shown green, never counted. Whatever the learner does on it is not
     // judged -- including the drop after the word, which is the only place
-    // heiban and odaka differ, so the karaoke does not tell those two apart.
+    // heiban and odaka differ, so the pitch-accent mode does not tell those two apart.
     // That is a deliberate choice (2026-11-22): a frame syllable can never
     // turn red, so it can never be a false alarm either.
     function moraStatus(counts, mora) {
@@ -565,7 +565,7 @@
       return counts.hits / total >= MORA_HIT_RATIO ? 'hit' : 'miss';
     }
 
-    // Same classification order as the server's karaoke timing check, on the
+    // Same classification order as the server's pitch-accent timing check, on the
     // live frames: so the karaoke's own verdict and the coach's agree on
     // whether the learner was early, late, slow or fast. The onset comes
     // first because it is usually the cause: a start later than the
@@ -795,7 +795,11 @@
     }
   }
 
-  // createView(container, timeline) -> { update(t, frames), countIn(n), finish(summary), destroy() }
+  // createView(container, timeline) -> { update(t, frames), countIn(n), finish(summary), destroy(), detach() }
+  //
+  // A fresh view, before any update, is the word's preview: lyrics and the
+  // reference bars, cursor waiting at the start. app.js shows it as soon as
+  // a word loads.
   //
   // Builds the lyric line, the pitch lane (canvas) and the time bar inside
   // `container`, replacing whatever was there.
@@ -1042,6 +1046,11 @@
       destroy: function () {
         window.removeEventListener('resize', resize);
         destroy();
+      },
+      // Stops listening without clearing what is drawn: the picture stays
+      // until the next view replaces it (the preview, under a starting take).
+      detach: function () {
+        window.removeEventListener('resize', resize);
       },
     };
   }

@@ -62,6 +62,9 @@
     quickVoiceButtons: document.querySelectorAll('#side-panel [data-quick]'),
     devoicingButtons: document.querySelectorAll('#side-panel [data-focus]'),
     devoicingStatus: document.getElementById('devoicing-status'),
+    accentPanel: document.getElementById('accent-panel'),
+    accentButtons: document.querySelectorAll('#accent-panel [data-accent]'),
+    filterStatus: document.getElementById('filter-status'),
   };
 
   var words = [];
@@ -112,22 +115,33 @@
   // time there is anything to submit, recordingWord is already null.
   var coachWord = null;
 
-  // The live karaoke take, or null. Holds its timeline, scorer, view and
+  // The live pitch-accent take, or null. Holds its timeline, scorer, view and
   // animation frame; see startKaraokeFlow.
   var karaokeSession = null;
   // What the take with sequence `seq` was recorded under: the speech rate,
-  // and for a karaoke take where in the recording speech was cued. Read when
+  // and for a pitch-accent take where in the recording speech was cued. Read when
   // the audio Blob arrives (after the trace), so it cannot live on the
-  // karaoke session alone -- Retry may already have cleared that.
+  // pitch-accent session alone -- Retry may already have cleared that.
   var attemptContext = null;
 
   // True once data/refs/manifest.json loaded: the pre-generated VOICEVOX
   // references (tools/build-references.py) are on this host, so the natural
-  // voice, the karaoke and the same-gender range work with no server.
+  // voice, the pitch-accent mode and the same-gender range work with no server.
   var staticRefsReady = false;
   // The devoicing shortcut in force ('2', '3', '4', '5+'), or null. Kept for
   // the session only: it is a practice drill, not a preference.
   var devoicingFocus = null;
+  // The accent-type filter in force ('heiban', 'atamadaka', 'nakadaka',
+  // 'odaka'), or null for any. Session-only, like devoicingFocus, and
+  // combined with it: the word drawn satisfies both.
+  var accentFocus = null;
+
+  var ACCENT_NAMES = {
+    heiban: '平板 heiban',
+    atamadaka: '頭高 atamadaka',
+    nakadaka: '中高 nakadaka',
+    odaka: '尾高 odaka',
+  };
 
   var attemptSeq = 0;
   var attemptAudioUrl = null;
@@ -139,12 +153,33 @@
   // patterns that level makes available (heiban otherwise dominates the
   // pool -- see that module's header and the learning-progression design
   // spec).
+  //
+  // The two side filters combine: the devoicing drill (right) picks the
+  // pool and overrides the level, since it already chooses a length; the
+  // accent type (left) then narrows that pool to one pattern. A combination
+  // that leaves nothing cannot be chosen (its button is disabled), but if it
+  // happens anyway the accent filter is dropped first, then the drill.
+  function filterPool(focus) {
+    return focus ? devoicingPool(focus) : words;
+  }
+
+  function filterLevel(focus) {
+    return focus ? 'all' : SettingsManager.get('level');
+  }
+
+  function poolSize(focus, accent) {
+    return WordSelect.filterWords(filterPool(focus), filterLevel(focus), accent).length;
+  }
+
   function pickNextWord() {
+    var pick = WordSelect.pickWord(filterPool(devoicingFocus), filterLevel(devoicingFocus), Math.random, accentFocus);
+    if (pick) return pick;
     if (devoicingFocus) {
-      var pool = devoicingPool(devoicingFocus);
-      if (pool.length) return WordSelect.pickWord(pool, 'all');
+      pick = WordSelect.pickWord(devoicingPool(devoicingFocus), 'all');
+      if (pick) return pick;
     }
-    return WordSelect.pickWord(words, SettingsManager.get('level'));
+    return WordSelect.pickWord(words, SettingsManager.get('level'), Math.random, accentFocus)
+      || WordSelect.pickWord(words, SettingsManager.get('level'));
   }
 
   // The learner's own voice type, which decides which reference voices the
@@ -159,8 +194,8 @@
     return SettingsManager.get('voiceGender') === 'male' ? 'male' : 'female';
   }
 
-  // The pre-generated references are in use. They are what the karaoke
-  // reads, so turning karaoke off returns to the original bare-word mode
+  // The pre-generated references are in use. They are what the pitch-accent mode
+  // reads, so turning pitch-accent mode off returns to the original bare-word mode
   // with the browser voice -- unless a live coach is on.
   function staticRefsActive() {
     return staticRefsReady && SettingsManager.get('karaoke') !== false;
@@ -195,7 +230,8 @@
   // Resets everything that reflects a previous recording attempt, without
   // touching which word is loaded -- used both when loading a brand-new
   // word and before a Retry re-recording.
-  function resetAttemptUI() {
+  // `keepKaraokePanel`: see teardownKaraoke.
+  function resetAttemptUI(keepKaraokePanel) {
     releaseAttemptAudio();
     els.learnerDiagramRow.hidden = true;
     els.learnerDiagram.innerHTML = '';
@@ -213,7 +249,7 @@
     els.recordBtn.textContent = 'Record';
     clearCoachFeedback();
     els.coachRow.hidden = true;
-    teardownKaraoke();
+    teardownKaraoke(keepKaraokePanel === true);
     // Only clear a TRANSIENT play-error note here -- a PERMANENT
     // "no Japanese voice on this device" note (see disablePlayButton) must
     // survive a word change, since that condition doesn't change per word
@@ -240,6 +276,7 @@
     renderTargetDiagram();
     resetAttemptUI();
     updateSentenceHint();
+    showKaraokePreview();
     if (SettingsManager.get('autoPlayReference')) playReference();
   }
 
@@ -427,6 +464,7 @@
     }
     updateSentenceHint();
     renderTargetDiagram();
+    refreshKaraokePreview();
   }
 
   // Shows the sentence to say. Every word is practised inside a carrier
@@ -471,7 +509,7 @@
     showCoachStatus('Analysing your pronunciation…');
 
     // The reference this take was made against: same speed, and for a
-    // karaoke take, the cue position so the server can judge timing.
+    // pitch-accent take, the cue position so the server can judge timing.
     var extra = (attemptContext && attemptContext.seq === seq)
       ? attemptContext
       : { speed: currentSpeed() };
@@ -571,7 +609,7 @@
 
   // The pre-generated reference, in the voice the learner picked. Rendered at
   // 1.0x only: other speeds are the same clip at a pitch-preserving
-  // playbackRate, which the karaoke timeline is scaled to match.
+  // playbackRate, which the pitch-accent timeline is scaled to match.
   function playStaticReference(word) {
     if (!coachReferenceAudio) {
       coachReferenceAudio = new Audio();
@@ -863,7 +901,7 @@
     els.compareBtn.addEventListener('click', compareWithReference);
   }
 
-  // ---- Karaoke (coach-only guided take) ----
+  // ---- Pitch-accent mode (coach-only guided take) ----
   //
   // The learner reads the carrier sentence's hiragana off a lyric line that
   // lights up mora by mora, paced by the VOICEVOX reference's own timing,
@@ -873,7 +911,7 @@
   // count-in that the mic is open for but does not record, then it stops by
   // itself. The take is submitted to the coach
   // exactly like an ordinary recording, plus where speech was cued, so the
-  // verdict and its feedback stay the coach's; the karaoke adds its own live
+  // verdict and its feedback stay the coach's; the pitch-accent mode adds its own live
   // score and timing line on top. See js/karaoke.js for the timeline.
 
   function currentSpeed() {
@@ -889,18 +927,71 @@
       && typeof requestAnimationFrame === 'function';
   }
 
-  function teardownKaraoke() {
+  // `keepPanel`: leave the panel's current picture (the preview) on screen,
+  // for a take that is about to draw over it -- clearing it first made the
+  // card collapse and jump back while the reference loaded.
+  function teardownKaraoke(keepPanel) {
     if (karaokeSession) {
       karaokeSession.done = true;
       if (karaokeSession.raf) cancelAnimationFrame(karaokeSession.raf);
       if (karaokeSession.view) karaokeSession.view.destroy();
       karaokeSession = null;
     }
-    if (els.karaokePanel) {
+    previewSeq += 1;
+    if (karaokePreview) {
+      if (keepPanel) karaokePreview.view.detach();
+      else karaokePreview.view.destroy();
+      karaokePreview = null;
+    }
+    if (els.karaokePanel && !keepPanel) {
       els.karaokePanel.hidden = true;
       els.karaokePanel.innerHTML = '';
     }
     els.quiz.classList.remove('karaoke-running');
+  }
+
+  // The reference for the pitch-accent mode: the static one when it is on this host
+  // (it carries the pitch plans of every voice of the learner's gender,
+  // which the pitch-accent mode judges each step against), else the live coach's.
+  function karaokeDetail(word, speed) {
+    return staticRefsReady
+      ? StaticRefs.detail(word, voiceGender(), learnerGender(), speed)
+      : Coach.referenceDetail(word, coachStyleId, speed);
+  }
+
+  // The pitch-accent graph of the current word -- its syllables and the
+  // reference's pitch bars -- shown as soon as the word is, before any
+  // recording, so the learner can see the shape they are about to say.
+  // Record then counts in over it and draws the take on the same picture.
+  var karaokePreview = null;
+  var previewSeq = 0;
+
+  function showKaraokePreview() {
+    // A take in progress, or a finished one whose verdict is on screen,
+    // keeps the panel.
+    if (recordingActive || karaokeSession) return;
+    teardownKaraoke();
+    if (!currentWord || !karaokeActive()) return;
+    var seq = previewSeq;
+    var word = currentWord;
+    karaokeDetail(word, currentSpeed())
+      .then(function (detail) {
+        if (seq !== previewSeq || word !== currentWord || recordingActive || karaokeSession) return;
+        var timeline = Karaoke.buildTimeline(detail, currentSpeed());
+        if (!timeline) return;
+        karaokePreview = { view: Karaoke.createView(els.karaokePanel, timeline) };
+      })
+      .catch(function () { /* no preview; Record still reports the problem */ });
+  }
+
+  // Redraws the preview after a choice it depends on (voices, speed,
+  // pitch-accent mode on/off, the references loading) changed. A finished take on
+  // screen is left alone: it shows the verdict for the settings it was made
+  // with. Turning pitch-accent mode off clears the preview.
+  function refreshKaraokePreview() {
+    if (recordingActive || karaokeSession) return;
+    if (!karaokeActive()) { teardownKaraoke(); return; }
+    showKaraokePreview();
   }
 
   // Shared by both recording flows: puts the controls back after a take
@@ -924,9 +1015,10 @@
   }
 
   function startKaraokeFlow() {
-    resetAttemptUI();
+    // The preview stays on screen until the take's own view replaces it.
+    resetAttemptUI(true);
     // Nothing may be playing when the mic opens -- the reference would be
-    // scored as the learner's own voice. The karaoke is deliberately silent:
+    // scored as the learner's own voice. The pitch-accent mode is deliberately silent:
     // the learner listens first with Play, then reads along.
     cancelAnyReference();
     els.recordBtn.disabled = true;
@@ -941,14 +1033,12 @@
     var word = currentWord;
     var speed = currentSpeed();
     attemptContext = { seq: seq, speed: speed };
-    showCoachStatus('カラオケを準備中… / Preparing karaoke…');
+    showCoachStatus('ピッチアクセントモードを準備中… / Preparing pitch-accent mode…');
 
     // The static reference when it is on this host: it carries the pitch
-    // plans of every voice of the learner's gender, which the karaoke judges
+    // plans of every voice of the learner's gender, which the pitch-accent mode judges
     // each step against. The live coach's detail is the fallback.
-    var detail = staticRefsReady
-      ? StaticRefs.detail(word, voiceGender(), learnerGender(), speed)
-      : Coach.referenceDetail(word, coachStyleId, speed);
+    var detail = karaokeDetail(word, speed);
     Promise.all([detail, LivePitch.load()])
       .then(function (results) {
         if (seq !== attemptSeq) return null;
@@ -975,7 +1065,7 @@
           // The mic opens now, but the take starts when the cursor enters
           // the bar: the count-in is neither recorded nor judged.
           preRollMs: timeline.countIn * 1000,
-          // The karaoke stops itself at the end of the bar; this is only the
+          // The pitch-accent mode stops itself at the end of the bar; this is only the
           // backstop for a hidden tab, where animation frames stop entirely.
           maxDurationMs: (timeline.countIn + timeline.totalS) * 1000 + 1500,
           onAutoStop: function (trace) { finishKaraoke(session, trace); },
@@ -1006,8 +1096,12 @@
         // The reference could not be fetched (a sleeping Space, an engine
         // error). The controls come back; the ordinary recording path is
         // one setting away, so say so rather than silently switching modes.
-        recordingFailed({ message: 'Karaoke is unavailable right now ('
-          + ((err && err.message) || 'no reference') + '). Turn karaoke off in Settings to record normally.' });
+        recordingFailed({ message: 'Pitch-accent mode is unavailable right now ('
+          + ((err && err.message) || 'no reference') + '). Turn pitch-accent mode off in Settings to record normally.' });
+      })
+      .then(function () {
+        // A take that never started puts the word's graph back.
+        if (seq === attemptSeq && !karaokeSession && !recordingActive) showKaraokePreview();
       });
   }
 
@@ -1061,7 +1155,7 @@
     session.raf = requestAnimationFrame(function () { karaokeTick(session); });
   }
 
-  // Ends a karaoke take: by itself at the end of the bar, by the learner's
+  // Ends a pitch-accent take: by itself at the end of the bar, by the learner's
   // Stop, or by PitchDetect's backstop. Runs once per session.
   function finishKaraoke(session, trace) {
     if (session.done) return;
@@ -1126,8 +1220,8 @@
     // that look plausible and are simply wrong. The server segments against
     // the reference's real boundaries, so it is authoritative here; a coach
     // failure reports itself rather than falling back to this.
-    // A karaoke take with the static references has already been judged in
-    // the karaoke panel; there is no server to hand it to.
+    // A pitch-accent take with the static references has already been judged in
+    // the pitch-accent panel; there is no server to hand it to.
     if (sentenceMode()) return;
 
     var moraCount = moraCountFor(word);
@@ -1231,6 +1325,7 @@
 
     els.retryBtn.addEventListener('click', function () {
       resetAttemptUI();
+      showKaraokePreview();
     });
 
     // Uploading a file is scored by the server only. There is no local path
@@ -1378,6 +1473,7 @@
     if (coachVoices.length) coachStyleId = Coach.pickVoice(coachVoices, value);
     syncVoiceButtons();
     syncQuickButtons();
+    refreshKaraokePreview();
   }
 
   // ---- Side panel: quick voice choices and devoicing shortcuts ----
@@ -1397,15 +1493,56 @@
       var active = value === 'all' ? !devoicingFocus : devoicingFocus === value;
       btn.classList.toggle('active', active);
       btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+      // Counted within the accent type chosen on the left.
+      var n = value === 'all' ? 0 : poolSize(value, accentFocus);
       var count = btn.querySelector('.shortcut-count');
-      if (count && value !== 'all') count.textContent = String(devoicingPool(value).length);
-      btn.disabled = value !== 'all' && devoicingPool(value).length === 0;
+      if (count && value !== 'all') count.textContent = String(n);
+      btn.disabled = value !== 'all' && n === 0 && !active;
     });
     if (els.devoicingStatus) {
       els.devoicingStatus.textContent = devoicingFocus
         ? '無声化のある' + devoicingFocus + '拍の語 / devoicing words, ' + devoicingFocus + ' morae'
         : 'すべての語 / all words, by your practice level';
     }
+    syncAccentButtons();
+  }
+
+  // ---- Accent-type filter (left panel) ----
+
+  function syncAccentButtons() {
+    if (!els.accentPanel || !words.length) return;
+    Array.prototype.forEach.call(els.accentButtons, function (btn) {
+      var value = btn.dataset.accent;
+      var pattern = value === 'all' ? null : value;
+      var active = pattern === accentFocus;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+      // Counted within the devoicing drill (and level) chosen on the right.
+      var n = poolSize(devoicingFocus, pattern);
+      var count = btn.querySelector('.shortcut-count');
+      if (count) count.textContent = String(n);
+      btn.disabled = n === 0 && !active;
+    });
+    if (els.filterStatus) {
+      var parts = [];
+      if (accentFocus) parts.push(ACCENT_NAMES[accentFocus]);
+      if (devoicingFocus) parts.push('無声化 ' + devoicingFocus + '拍');
+      var total = poolSize(devoicingFocus, accentFocus);
+      els.filterStatus.textContent = (parts.length ? parts.join(' × ') : 'すべて / any') + ': ' + total + '語 / words';
+    }
+  }
+
+  function setupAccentPanel() {
+    if (!els.accentPanel) return;
+    Array.prototype.forEach.call(els.accentButtons, function (btn) {
+      btn.addEventListener('click', function () {
+        if (recordingActive) return;
+        var value = btn.dataset.accent;
+        accentFocus = (value === 'all' || accentFocus === value) ? null : value;
+        syncDevoicingButtons();
+        if (words.length) nextWord();
+      });
+    });
   }
 
   function setupSidePanel() {
@@ -1417,6 +1554,7 @@
         } else {
           SettingsManager.set('learnerGender', btn.dataset.value);
           syncQuickButtons();
+          refreshKaraokePreview();
         }
         // Takes effect from the next Play / Record.
       });
@@ -1453,6 +1591,7 @@
         renderReading(currentWord);
         renderTargetDiagram();
         updateSentenceHint();
+        refreshKaraokePreview();
       }
       return true;
     });
@@ -1526,6 +1665,7 @@
         SettingsManager.set('karaoke', els.settingKaraoke.checked);
         updateSentenceHint();
         renderTargetDiagram();
+        refreshKaraokePreview();
       });
     }
 
@@ -1534,6 +1674,8 @@
       btn.addEventListener('click', function () {
         SettingsManager.set('speechRate', Number(btn.dataset.value));
         syncRateButtons();
+        // The preview's timing follows the speed; a finished take keeps its own.
+        refreshKaraokePreview();
         // Takes effect from the next Play / Record. A take already on screen
         // keeps the verdict it was scored with, at the speed it was made at.
       });
@@ -1544,6 +1686,8 @@
       btn.addEventListener('click', function () {
         SettingsManager.set('level', btn.dataset.value);
         syncLevelButtons();
+        // The level caps the pool the accent counts are taken from.
+        syncAccentButtons();
         // Deliberately does NOT re-pick the current word -- the new level
         // applies from the next "Next word" on, matching how the auto-play
         // and pitch-curve settings above also only affect what happens
@@ -1604,6 +1748,7 @@
       els.unsupportedNotice.hidden = false;
       els.quiz.hidden = true;
       if (els.sidePanel) els.sidePanel.hidden = true;
+      if (els.accentPanel) els.accentPanel.hidden = true;
       return;
     }
 
@@ -1613,6 +1758,7 @@
     setupRecording();
     setupPlayback();
     setupSidePanel();
+    setupAccentPanel();
     // Fire-and-forget: the app is fully usable before (and without) either
     // resolving, so nothing below waits on them.
     setupStaticRefs();

@@ -194,7 +194,7 @@ test('referenceDetailUrl carries the same parameters as the audio', () => {
   const audio = Coach.referenceUrl(word, 10005, 1.2).split('?')[1];
   const detail = Coach.referenceDetailUrl(word, 10005, 1.2);
   assert.ok(detail.startsWith('/api/reference/detail?'), detail);
-  // The karaoke's bars must describe the exact clip the learner heard.
+  // The pitch-accent mode's bars must describe the exact clip the learner heard.
   assert.strictEqual(detail.split('?')[1], audio);
   assert.strictEqual(Coach.referenceDetailUrl(word, null, 1.2), null);
 });

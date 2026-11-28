@@ -77,7 +77,7 @@ def score(
     """Build the evidence bundle for one attempt.
 
     `karaoke` is (lead_in_s, tolerance_s) when the recording was made against
-    the karaoke time bar; None leaves the evidence exactly as it was.
+    the pitch-accent time bar; None leaves the evidence exactly as it was.
 
     `range_references` are the same sentence at the same accent in the other
     voices of the reference's gender (see `_step_ranges`). Each pitch step is

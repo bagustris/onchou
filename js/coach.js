@@ -50,7 +50,7 @@
   }
 
   // The same reference as JSON: per-mora timing, devoicing and the pitch the
-  // engine rendered. The karaoke draws its bars and paces its lyric line from
+  // engine rendered. The pitch-accent mode draws its bars and paces its lyric line from
   // this, so it must be built from exactly the parameters the audio and the
   // attempt use -- speed included, since every boundary moves with it.
   function referenceDetailUrl(word, styleId, speed) {
@@ -237,7 +237,7 @@
   //
   // `extra` is optional: { speed, karaokeLeadInS, karaokeToleranceS }. The
   // speed must match the reference the learner heard, or the server aligns
-  // them against a reference at a different tempo. The two karaoke fields go
+  // them against a reference at a different tempo. The two pitch-accent fields go
   // together or not at all (the server rejects one without the other).
   function submitAttempt(word, audio, styleId, filename, extra) {
     extra = extra || {};

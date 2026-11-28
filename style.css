@@ -977,7 +977,7 @@ main.tutorial {
   color: var(--incorrect);
 }
 
-/* ---- Karaoke mode (js/karaoke.js) ---- */
+/* ---- Pitch-accent mode (js/karaoke.js) ---- */
 
 :root {
   --karaoke-bar: rgba(120, 120, 120, 0.28);
@@ -1083,7 +1083,7 @@ main.tutorial {
 .karaoke-result.good { color: var(--correct); }
 .karaoke-result.poor { color: var(--incorrect); }
 
-/* While a karaoke take runs, the kanji is dimmed so the learner reads the
+/* While a pitch-accent take runs, the kanji is dimmed so the learner reads the
    hiragana line rather than reciting from memory. */
 .word-card.karaoke-running .word-text,
 .word-card.karaoke-running .word-reading { opacity: 0.25; }
@@ -1205,10 +1205,95 @@ main.tutorial {
   color: var(--accent-learner);
 }
 
-/* Beside the card on a wide screen, below it on a phone. */
+/* Both voice choices in one compact block: label and its two buttons on
+   one row each. */
+.voice-grid {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 0.45rem 0.6rem;
+}
+
+.voice-label {
+  display: flex;
+  flex-direction: column;
+  font-size: 0.82rem;
+  line-height: 1.2;
+}
+
+.voice-label span {
+  font-size: 0.62rem;
+  color: #8a8378;
+}
+
+.side-group .voice-credit {
+  margin-top: 0.6rem;
+  text-align: right;
+}
+
+.voice-grid .segmented-btn {
+  padding: 0.4rem 0.2rem;
+  font-size: 0.82rem;
+  white-space: nowrap;
+}
+
+/* ---- Accent-type filter (left panel) ---------------------------------- */
+
+.accent-panel { margin-top: 1rem; }
+.accent-panel[hidden] { display: none; }
+
+.accent-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.accent-btn {
+  align-items: center;
+  justify-content: flex-start;
+  text-align: left;
+}
+
+.accent-btn .accent-name {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  font-size: 0.95rem;
+  font-weight: bold;
+  color: inherit;
+}
+
+.accent-btn .accent-name span {
+  font-size: 0.68rem;
+  font-weight: normal;
+  color: #8a8378;
+}
+
+.accent-btn .shortcut-count { margin-left: auto; }
+
+.accent-shape {
+  flex: none;
+  width: 40px;
+  height: 15px;
+  overflow: visible;
+}
+.accent-shape polyline {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  opacity: 0.6;
+}
+.accent-shape circle { fill: currentColor; }
+.accent-shape circle.particle {
+  fill: var(--bg);
+  stroke: currentColor;
+  stroke-width: 1.4;
+}
+
+/* Medium screens: the card on the left, both panels stacked beside it. */
 @media (min-width: 900px) {
-  /* The header spans both columns, so the title and the menu button line
-     up with the card and the side panel below them. */
+  /* The header spans the columns, so the title and the menu button line
+     up with the card and the panels below them. */
   .app-header {
     max-width: 800px;
   }
@@ -1220,13 +1305,50 @@ main.tutorial {
     align-items: start;
   }
   main > #unsupported-notice,
-  main > #quiz { grid-column: 1; }
+  main > #quiz { grid-column: 1; grid-row: 1 / span 2; }
+  .accent-panel {
+    grid-column: 2;
+    grid-row: 1;
+    margin-top: 0;
+  }
   .side-panel {
     grid-column: 2;
+    grid-row: 2;
     margin-top: 0;
-    position: sticky;
-    top: 1rem;
   }
+}
+
+/* Wide screens: accent type on the left, the card, voices and devoicing on
+   the right -- the two filters either side of what they choose. */
+@media (min-width: 1180px) {
+  .app-header {
+    max-width: 1100px;
+  }
+  main {
+    max-width: 1100px;
+    grid-template-columns: 230px minmax(0, 1fr) 260px;
+  }
+  main > #unsupported-notice,
+  main > #quiz { grid-column: 2; grid-row: 1; }
+  /* The two side columns are the same height: both stretch to the row, and
+     the last box in each grows to fill it, so their bottoms line up. */
+  .accent-panel,
+  .side-panel {
+    grid-row: 1;
+    align-self: stretch;
+    display: flex;
+    flex-direction: column;
+    gap: 1rem;
+  }
+  .accent-panel > .side-group,
+  .side-panel > .devoicing-group {
+    flex: 1;
+  }
+  /* Without the references the devoicing drill is hidden; then the voices
+     box is the one that fills. */
+  .side-panel.no-refs > .side-group:first-child { flex: 1; }
+  .accent-panel { grid-column: 1; }
+  .side-panel { grid-column: 3; }
 }
 
 .side-credit,

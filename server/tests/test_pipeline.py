@@ -483,7 +483,7 @@ def test_karaoke_late_start_is_timing_feedback_not_a_pitch_error() -> None:
     assert "遅" in verdict.summary_ja
     assert "遅すぎ" in verdict.mora_notes[0].issue
 
-    # The pitch evidence itself is untouched by the karaoke context.
+    # The pitch evidence itself is untouched by the pitch-accent mode context.
     assert late.matched == plain.matched and late.max_deviation_semitones == plain.max_deviation_semitones
 
 
@@ -509,10 +509,10 @@ def test_judge_prompt_mentions_karaoke_timing_only_when_present() -> None:
 
     late = _karaoke_evidence(lead_in=0.0, tolerance=0.2)
     prompt = _build_prompt(late, templates.render(late))
-    assert "Karaoke timing: onset +" in prompt and "issue=late" in prompt, prompt
+    assert "Pitch-accent mode timing: onset +" in prompt and "issue=late" in prompt, prompt
 
     plain = _karaoke_evidence(lead_in=-1, tolerance=0.0)
-    assert "Karaoke" not in _build_prompt(plain, templates.render(plain))
+    assert "Pitch-accent mode timing" not in _build_prompt(plain, templates.render(plain))
 
 
 def test_agreement_counts_every_word_mora_and_nothing_else() -> None:

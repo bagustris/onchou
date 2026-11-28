@@ -111,20 +111,41 @@
   // level leaves nothing to draw from (empty list, or every word filtered
   // out), mirroring what the plain random pick this replaced did for an
   // empty list.
-  function pickWord(words, levelValue, rng) {
+  //
+  // `pattern` (optional) restricts the draw to one accent pattern -- the
+  // accent-type filter in the left panel. With it there is nothing to
+  // balance, so the word is drawn uniformly from that one bucket; null when
+  // the level leaves no word of that pattern.
+  function pickWord(words, levelValue, rng, pattern) {
     var random = rng || Math.random;
     var buckets = groupByPattern(words, maxMoraFor(levelValue));
-    var keys = PATTERN_ORDER.filter(function (pattern) { return buckets[pattern]; });
+    var keys = PATTERN_ORDER.filter(function (p) {
+      return buckets[p] && (!pattern || p === pattern);
+    });
     if (!keys.length) return null;
 
     var bucket = buckets[keys[randomIndex(keys.length, random)]];
     return bucket[randomIndex(bucket.length, random)];
   }
 
+  // filterWords(words, levelValue, pattern) -> [word, ...]
+  //
+  // Exactly the words pickWord would draw from with the same arguments, so
+  // the panels can show how many words each filter combination leaves.
+  function filterWords(words, levelValue, pattern) {
+    var buckets = groupByPattern(words, maxMoraFor(levelValue));
+    if (pattern) return buckets[pattern] ? buckets[pattern].slice() : [];
+    var out = [];
+    PATTERN_ORDER.forEach(function (p) { if (buckets[p]) out = out.concat(buckets[p]); });
+    return out;
+  }
+
   return {
     LEVELS: LEVELS,
+    PATTERN_ORDER: PATTERN_ORDER,
     classifyPattern: classifyPattern,
     groupByPattern: groupByPattern,
     pickWord: pickWord,
+    filterWords: filterWords,
   };
 });

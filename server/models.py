@@ -151,7 +151,7 @@ class AsrResult(BaseModel):
 
 
 class KaraokeTiming(BaseModel):
-    """How the learner's timing compared with the karaoke time bar.
+    """How the learner's timing compared with the pitch-accent time bar.
 
     The browser records a fixed window and cues the reference speech to start
     `lead_in_s` into it; this says whether the learner actually spoke there.
@@ -220,7 +220,7 @@ class Evidence(BaseModel):
         description="Which mora that was, or None when every mora is within tolerance",
     )
     asr: AsrResult | None = None
-    # Only present for karaoke attempts; everything else behaves as before.
+    # Only present for pitch-accent attempts; everything else behaves as before.
     karaoke: KaraokeTiming | None = None
     reference_voices: list[int] = Field(
         default_factory=list,

@@ -103,7 +103,7 @@ its `pos` disagrees with it.
 
 ## Natural voice with no server
 
-The app can serve a natural VOICEVOX voice, the karaoke and the
+The app can serve a natural VOICEVOX voice, the pitch-accent mode and the
 same-gender pitch range as plain static files. This works on GitHub Pages
 with no server: the voices are pre-generated once and committed under
 `data/refs/`.
@@ -122,9 +122,9 @@ The build takes about half an hour for all 1,924 sentences and needs
 - a manifest listing which words have a devoiced mora.
 
 Other speech rates reuse the same clip. The browser speeds it up or slows it
-down without changing the pitch, and the karaoke timeline scales with it.
+down without changing the pitch, and the pitch-accent timeline scales with it.
 
-When `data/refs/` is present, the karaoke runs entirely on your device. The
+When `data/refs/` is present, the pitch-accent mode runs entirely on your device. The
 panel beside the card (below it on a phone) holds the quick choices:
 
 - **あなたの声 / Your voice, ♀ or ♂.** The pitch range is built from all the
@@ -138,7 +138,7 @@ panel beside the card (below it on a phone) holds the quick choices:
   it covers. The whispered kana are dotted in the reading. すべて returns to
   your practice level.
 
-Turning karaoke off returns to the original bare-word mode with the
+Turning pitch-accent mode off returns to the original bare-word mode with the
 browser's own voice.
 
 ## The coach (optional)
@@ -149,7 +149,7 @@ slots, and cannot guarantee the reference voice is saying the accent you are
 being scored against. The coach fixes all three, and is entirely optional:
 with no server reachable, the app behaves exactly as it always has.
 
-### Karaoke mode and speech rate
+### Pitch-accent mode and speech rate
 
 With the coach on, Record becomes a guided take. After a short count-in, the
 sentence's hiragana lights up mora by mora at the model's own pace. Your
@@ -163,7 +163,7 @@ The speech-rate setting (0.75×–1.2×) slows down or speeds up the model
 voice, and every timing tolerance scales with it. See
 `docs/superpowers/specs/2026-11-22-onchou-karaoke-design.md`.
 
-### Using the karaoke, step by step
+### Using the pitch-accent mode, step by step
 
 The screenshots below are from the real coach and VOICEVOX engine. The
 "learner" was the engine's own voice saying 卵 (たまご, nakadaka), fed in as
@@ -193,11 +193,11 @@ address: browsers only allow the microphone on `localhost` or HTTPS.
 
 Open Settings (☰, top left) and turn on **発音コーチ (coach)**. It is off by
 default because it sends your recording to the server.
-**カラオケモード (karaoke)** is on by default and appears once the coach is
+**ピッチアクセントモード (pitch-accent mode)** is on by default and appears once the coach is
 reachable. **話す速さ (speech rate)** slows the model down for practice, and
-the karaoke's timing tolerances widen with it.
+the pitch-accent mode's timing tolerances widen with it.
 
-<img src="img/01-settings.png" alt="Settings panel with the coach, karaoke and speech-rate settings" width="320">
+<img src="img/01-settings.png" alt="Settings panel with the coach, pitch-accent mode and speech-rate settings" width="320">
 
 #### 3. Listen to the model
 
@@ -214,10 +214,10 @@ Press **▶ Play** to hear the model.
 
 #### 4. Record and read along
 
-Press **Record**, or Space. A 3-2-1 count-in appears over the karaoke panel,
+Press **Record**, or Space. A 3-2-1 count-in appears over the pitch-accent panel,
 then the cursor starts moving.
 
-<img src="img/03-countin.png" alt="Karaoke panel during the count-in" width="400">
+<img src="img/03-countin.png" alt="Pitch-accent panel during the count-in" width="400">
 
 Read the hiragana as each one lights up. The grey bars are the model's pitch
 for each syllable, each as tall as the allowed tolerance. As you speak, your
@@ -227,11 +227,11 @@ syllable to the next, so your voice range does not matter. The striped ends
 of the time bar are the tolerance before and after the model's speech, and
 the take stops by itself at the end.
 
-<img src="img/04-live.png" alt="Karaoke panel mid-sentence, bars filling green" width="400">
+<img src="img/04-live.png" alt="Pitch-accent panel mid-sentence, bars filling green" width="400">
 
 #### 5. Read the result
 
-The karaoke line gives how many of the word's syllables you got right, out of
+The pitch-accent line gives how many of the word's syllables you got right, out of
 all of them, and your timing. たまご is always out of 3. Two right reads 2/3,
 never 2/2, and a syllable you never reached counts against you. A syllable
 that should be whispered (devoiced), or the small っ, is right when you keep it
@@ -249,14 +249,14 @@ measured against the model after lining your recording up with it.
 
 猫 (ねこ) is atamadaka, so the pitch falls after ね. Said flat instead, the
 fall into こ is missing. こ turns red on its bar and in the lyric line, the
-karaoke reads 1 of 2, and the coach says the pitch stayed level where the
+pitch-accent mode reads 1 of 2, and the coach says the pitch stayed level where the
 model falls. です stays green, because it is always treated as correct.
 
 <img src="img/06-mistake.png" alt="Result for a flat reading of ねこ: こ red, 1 of 2 morae" width="320">
 
 A mistake can also sit just after the word. 卵 (たまご) said flat keeps its
 three syllables at the model's level, so the count reads 3/3. But the drop
-should land on で, and it doesn't, so で turns red, the karaoke line adds
+should land on で, and it doesn't, so で turns red, the pitch-accent line adds
 「で」の高さが違います, and the coach says the pitch stayed level where the
 model falls. The syllable after the word is checked, but it is not part of
 the count.
@@ -403,7 +403,7 @@ Pitch-accent data comes from [Kanjium](https://github.com/mifunetoshiro/kanjium)
 (see above for the attribution caveat). The feedback model is Qwen3-1.7B,
 Apache-2.0. The VOICEVOX engine is LGPL-3.0 dual-licensed.
 
-Real-time pitch in the karaoke mode uses [aubio](https://aubio.org/)
+Real-time pitch in the pitch-accent mode uses [aubio](https://aubio.org/)
 (GPL-3.0-or-later) through the [aubiojs](https://github.com/qiuxiang/aubiojs)
 WebAssembly build (MIT), vendored in `third-party/aubiojs/`. Read its
 `NOTICE.md` before distributing: removing that folder is supported and falls

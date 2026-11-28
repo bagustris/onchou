@@ -2,7 +2,7 @@
 //
 // tools/build-references.py renders every word once with the VOICEVOX Nemo
 // engine and commits the result under data/refs/. This module is how the
-// browser reads it, so the natural-voice reference, the karaoke and the
+// browser reads it, so the natural-voice reference, the pitch-accent mode and the
 // same-gender pitch range all work on a static host (GitHub Pages) with no
 // server at all.
 //
@@ -105,7 +105,7 @@
     return out;
   }
 
-  // The reference for the karaoke and the target diagram, in the shape
+  // The reference for the pitch-accent mode and the target diagram, in the shape
   // /api/reference/detail returns, plus `range_rels`: the pitch plan of
   // every voice of the LEARNER's gender, which js/karaoke.js judges each
   // pitch step against. The voice heard and the learner's own voice type are

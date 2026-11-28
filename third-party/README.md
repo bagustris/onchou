@@ -10,7 +10,7 @@ fallback for when loading fails.
 
 | Folder | What | Used by | Licence |
 |---|---|---|---|
-| `aubiojs/` | aubio pitch tracking compiled to WebAssembly | `js/live-pitch.js`, for the karaoke mode's real-time pitch | MIT (wrapper) + **GPL-3.0-or-later (aubio)** |
+| `aubiojs/` | aubio pitch tracking compiled to WebAssembly | `js/live-pitch.js`, for the pitch-accent mode's real-time pitch | MIT (wrapper) + **GPL-3.0-or-later (aubio)** |
 
 ## Updating
 

@@ -8,7 +8,7 @@
 // when a word lists more than one -- 卵 たまご is "2,0" there), matching the
 // fixture convention js/__tests__/pitch-diagram-test.js already uses.
 const assert = require('assert');
-const { classifyPattern, groupByPattern, pickWord, LEVELS } = require('../word-select.js');
+const { classifyPattern, groupByPattern, pickWord, filterWords, LEVELS } = require('../word-select.js');
 
 let pass = 0, fail = 0;
 function eq(desc, got, expected) {
@@ -164,6 +164,24 @@ eq('pickWord returns null for an empty word list', pickWord([], 'all', fakeRng([
 }
 
 // --- LEVELS -------------------------------------------------------------
+
+// --- accent-type filter (left panel) -----------------------------------
+
+{
+  const words = [SAKURA, HASHI, TAMAGO, OTOUTO, HANA];
+  // Whatever the rng, a pattern filter only ever yields that pattern.
+  for (const r of [0, 0.3, 0.6, 0.99]) {
+    const odaka = pickWord(words, 'all', () => r, 'odaka');
+    eq(`pickWord odaka only (rng ${r})`, odaka === OTOUTO || odaka === HANA, true);
+    eq(`pickWord atamadaka only (rng ${r})`, pickWord(words, 'all', () => r, 'atamadaka'), HASHI);
+  }
+  // The level still caps length: no 2-mora nakadaka exists.
+  eq('pickWord nakadaka at level 2 is null', pickWord(words, '2', () => 0, 'nakadaka'), null);
+  eq('filterWords odaka, all', filterWords(words, 'all', 'odaka'), [OTOUTO, HANA]);
+  eq('filterWords odaka, level 2', filterWords(words, '2', 'odaka'), [HANA]);
+  eq('filterWords any pattern, level 3', filterWords(words, '3', null).length, 4);
+  eq('filterWords never matches a missing pattern', filterWords([SAKURA], 'all', 'odaka'), []);
+}
 
 eq('LEVELS values, in order', LEVELS.map((l) => l.value), ['2', '3', '4', 'all']);
 eq('LEVELS are cumulative mora-count caps', LEVELS.map((l) => l.maxMora), [2, 3, 4, Infinity]);

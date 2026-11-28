@@ -1,7 +1,7 @@
-# onchou — karaoke mode and speech rate — Design
+# onchou — pitch-accent mode and speech rate — Design
 
 Extends `docs/superpowers/specs/2026-09-16-onchou-tts-coach-design.md`. The
-karaoke mode exists only alongside the coach, because it is paced by the
+pitch-accent mode exists only alongside the coach, because it is paced by the
 VOICEVOX reference's per-mora timing, which a browser voice never reports.
 The static app is unchanged when there is no coach.
 
@@ -18,7 +18,7 @@ The coach judges a take after it ends. Two things it cannot do from there:
 
 ## What it does
 
-With the coach and the karaoke setting both on, Record starts a guided take:
+With the coach and the pitch-accent setting both on, Record starts a guided take:
 
 ```
 mic open:   |-- count-in --|-m-|====== reference speech ======|-m-|
@@ -42,7 +42,7 @@ karaoke t:                 -m   0                              span span+m
   The mic opens at its start but nothing is recorded or judged until the
   cursor enters the bar (`PitchDetect`'s `preRollMs`). When the count-in was
   recorded, the mic's own start-up click in it was tracked as voice. The
-  karaoke read that as the learner's start and shifted the whole take.
+  pitch-accent mode read that as the learner's start and shifted the whole take.
   Opening the mic early also lets it warm up before the bar. Speech begun
   during the count-in therefore shows as voice already present when the bar
   opens, and that reads as **early**.
@@ -57,10 +57,10 @@ karaoke t:                 -m   0                              span span+m
 
 The take is then submitted to `/api/attempt` exactly like an ordinary
 recording, with the cue position added, so the coach's verdict and feedback
-remain authoritative. The karaoke adds its own result line on top, with the
+remain authoritative. The pitch-accent mode adds its own result line on top, with the
 on-target percentage, the syllables matched and the timing.
 
-The karaoke is silent. Playing the reference during the take would put it
+The pitch-accent mode is silent. Playing the reference during the take would put it
 into the microphone, which is the corruption `startRecordingFlow` already
 guards against. The learner listens with Play first, then reads along.
 
@@ -79,7 +79,7 @@ describes audio that was never rendered. `test_live_engine.py` checks this
 against a real engine, and it passed against
 `voicevox_nemo_engine:cpu-latest` on 2026-11-22.
 
-In the same session, the engine's own audio was fed back as a karaoke take
+In the same session, the engine's own audio was fed back as a pitch-accent take
 at 0.75×, 1.0× and 1.2×, for さくらです, あのひとです, たべるから and ねこです.
 It was padded with silence the way the browser records, with the count-in
 and tolerance before it and tolerance after. All 12 takes came back
@@ -210,7 +210,7 @@ below confirms the fallback still flags a missed drop.
 
 ## Non-goals
 
-- **Karaoke without the coach.** The reference timing and contour come from
+- **Pitch-accent mode without the coach.** The reference timing and contour come from
   VOICEVOX. A browser voice has neither.
 - **Replacing the coach's verdict.** The live colouring is guidance. The
   server's step comparison, alignment and devoicing check remain the verdict.
@@ -254,10 +254,10 @@ frame, and all four were ungrammatical before:
 
 ### The carrier frame is drawn, always correct, and never counted
 
-The target diagram, in coach mode, and the karaoke show the whole sentence's
+The target diagram, in coach mode, and the pitch-accent mode show the whole sentence's
 pitch, with kana under the diagram's dots. **Only the word's own morae are
 scored.** The whole frame (です, こと) is always treated as correct: in the
-karaoke it shows green when its turn passes, it never turns red, and it
+pitch-accent mode it shows green when its turn passes, it never turns red, and it
 never counts. On the server, the frame's first mora is still measured and
 reported in the evidence. But it is left out of the worst-step check that
 decides the verdict, and out of every note.
@@ -286,7 +286,7 @@ In Chrome, using the real engine's voice as the microphone, a correct
 reading started about 0.15 s off scored 1 of 4. That offset is inside the
 timing tolerance and normal for someone reading along, and the coach scored
 the same take 4 of 4. Each hop was being judged against whichever bar was
-under it in real time. The karaoke now aligns the take the way the coach
+under it in real time. The pitch-accent mode now aligns the take the way the coach
 does before comparing:
 
 - **Start shift.** The start is the first sustained voicing. It is measured
@@ -364,7 +364,7 @@ three roles:
 
 The count reads out of the word's own morae, as asked (たまご out of 3). A
 wrong drop after the word still turns that mora red. It also keeps the result
-from going green and adds 「で」の高さが違います to the karaoke line, and
+from going green and adds 「で」の高さが違います to the pitch-accent line, and
 the coach still gives it as a pitch error. Detection matches `feat/karaoke`
 (measured below).
 

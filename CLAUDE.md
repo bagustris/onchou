@@ -28,7 +28,7 @@ substitute:
 - `docs/superpowers/specs/2026-09-04-onchou-pitch-accent-trainer-design.md`
   for the static app. Still authoritative for everything the browser does.
 - `docs/superpowers/specs/2026-11-22-onchou-karaoke-design.md` for the
-  coach-only karaoke mode and the speech-rate setting: why live scoring
+  coach-only pitch-accent mode and the speech-rate setting: why live scoring
   compares steps rather than levels, why every time tolerance scales with
   1/speed, and why aubio lives in `third-party/` (and what its GPL licence
   means).
@@ -178,7 +178,7 @@ dependency order, each an IIFE-scoped global:
    word change/Retry/Record, so a late `Blob` can't be offered as playback
    of an attempt already cleared.
 
-9. `js/live-pitch.js` (`LivePitch`) — streaming F0 tracker for the karaoke
+9. `js/live-pitch.js` (`LivePitch`) — streaming F0 tracker for the pitch-accent mode
    mode: aubio's `yinfast` (WebAssembly, lazily loaded from
    `third-party/aubiojs/`) on every 10.7 ms hop, with PitchDetect's own
    estimator as the silent fallback. Pure and Node-tested against both
@@ -193,11 +193,11 @@ dependency order, each an IIFE-scoped global:
     (times ÷ speed; the clip plays at a pitch-preserving `playbackRate`),
     `range_rels` (pitch plans of every voice of the LEARNER's gender) and
     the devoicing manifest. With it, `app.js`'s `sentenceMode()` is on
-    whenever karaoke is on, with no server at all. The side panel's quick
+    whenever pitch-accent mode is on, with no server at all. The side panel's quick
     buttons set `learnerGender` (range voices) and `voiceGender` (heard
     voice) independently; its devoicing drill draws only devoicing words of
     2, 3, 4 or 5+ morae.
-10. `js/karaoke.js` (`Karaoke`) — the karaoke timeline (count-in, then a
+10. `js/karaoke.js` (`Karaoke`) — the pitch-accent timeline (count-in, then a
     time bar from −tolerance to the reference's end + tolerance, all
     durations ÷ speed), the live hop scorer (step-based, same 2.0 st
     tolerance as the server), and a canvas/DOM view. Timeline and scorer are
@@ -210,7 +210,7 @@ dependency order, each an IIFE-scoped global:
     (`counted` vs `scored` in the timeline; on the server the verdict uses it
     but `_agreement` counts the word only), and the rest of the frame is
     never judged. Treating the frame mora as always correct was tried and
-    cost 40% of wrong-accent detection -- see the spec. Read the karaoke spec's addendum before changing any of
+    cost 40% of wrong-accent detection -- see the spec. Read the pitch-accent spec's addendum before changing any of
     that -- each piece exists because a real-browser run failed without it.
 
 `data/words.json` entries carry `wordClass` (noun, verb-u, verb-ru,

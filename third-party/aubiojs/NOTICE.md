@@ -30,7 +30,7 @@ then falls back to onchou's own autocorrelation estimator with no other change.
 
 ## Why aubio, and which method
 
-The karaoke mode needs a pitch estimate on every hop of live microphone
+The pitch-accent mode needs a pitch estimate on every hop of live microphone
 audio. aubio's `yinfast` method was chosen after measuring the methods this
 build exposes on synthetic voiced tones (48 kHz, 2048-sample window,
 1024-sample hop):

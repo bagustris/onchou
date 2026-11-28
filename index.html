@@ -57,12 +57,12 @@
       </div>
     </div>
 
-    <!-- Karaoke mode and speech rate, both coach-only: the karaoke paces its
-         lyric line and pitch bars from the VOICEVOX reference's per-mora
+    <!-- Pitch-accent mode and speech rate: the pitch-accent mode paces
+         its lyric line and pitch bars from the VOICEVOX reference's per-mora
          timing, and the rate is VOICEVOX's speedScale. Revealed together
          with the coach toggle by js/app.js. -->
     <div id="setting-karaoke-row" class="settings-row" hidden>
-      <span class="settings-row-label" id="setting-karaoke-label">カラオケモード<span>Read the hiragana along a moving bar, with live pitch</span></span>
+      <span class="settings-row-label" id="setting-karaoke-label">ピッチアクセントモード<span>Pitch-accent mode: read the hiragana along a moving bar, with live pitch</span></span>
       <label class="switch">
         <input type="checkbox" id="setting-karaoke" aria-labelledby="setting-karaoke-label">
         <span class="switch-slider"></span>
@@ -70,7 +70,7 @@
     </div>
 
     <div id="setting-rate-row" class="settings-row settings-row-column" hidden>
-      <span class="settings-row-label">話す速さ<span>Speech rate (reference audio and karaoke timing)</span></span>
+      <span class="settings-row-label">話す速さ<span>Speech rate (reference audio and pitch-accent timing)</span></span>
       <div id="setting-rate" class="settings-segmented" role="radiogroup" aria-label="Speech rate">
         <button type="button" role="radio" aria-checked="false" class="segmented-btn" data-value="0.75">0.75×<span>ゆっくり</span></button>
         <button type="button" role="radio" aria-checked="false" class="segmented-btn" data-value="0.9">0.9×<span>少し遅く</span></button>
@@ -172,10 +172,10 @@
            odaka. Keep this in step with Coach.carrierText(). -->
       <p id="coach-sentence-hint" class="coach-sentence-hint" hidden></p>
 
-      <!-- Karaoke panel: count-in, hiragana lyric line, pitch lane (canvas)
+      <!-- Pitch-accent panel: count-in, hiragana lyric line, pitch lane (canvas)
            and the time bar running from -tolerance to the reference's end
            plus tolerance. Built by js/karaoke.js's createView() on each
-           karaoke take and cleared with the rest of the attempt UI. -->
+           pitch-accent take and cleared with the rest of the attempt UI. -->
       <div id="karaoke-panel" class="karaoke" hidden></div>
 
       <div id="coach-row" class="coach-row" hidden>
@@ -203,6 +203,46 @@
       </div>
     </div>
 
+    <!-- Accent-type filter, left of the practice card (below it on a phone).
+         Combines with the devoicing drill on the right: each panel's counts
+         are of what its buttons would leave given the other's choice, and a
+         button that would leave nothing is disabled. Wired by js/app.js
+         (setupAccentPanel); needs only data/words.json, so it is shown on
+         every host. -->
+    <aside id="accent-panel" class="accent-panel" aria-label="Accent type filter">
+      <section class="side-group" aria-labelledby="accent-title">
+        <h2 id="accent-title" class="side-title">アクセント型<span>Accent type</span></h2>
+        <p class="side-hint">Practise one pitch shape. ● word, ○ the particle after it.</p>
+        <div class="accent-list">
+          <button type="button" class="shortcut-btn accent-btn active" data-accent="all" aria-pressed="true">
+            <span class="accent-name">すべて<span>Any</span></span>
+            <span class="shortcut-count">–</span>
+          </button>
+          <button type="button" class="shortcut-btn accent-btn" data-accent="heiban" aria-pressed="false">
+            <svg class="accent-shape" viewBox="0 0 48 18" aria-hidden="true"><polyline points="6,14 18,4 30,4 42,4"/><circle cx="6" cy="14" r="2.6"/><circle cx="18" cy="4" r="2.6"/><circle cx="30" cy="4" r="2.6"/><circle class="particle" cx="42" cy="4" r="2.6"/></svg>
+            <span class="accent-name">平板<span>Heiban · flat</span></span>
+            <span class="shortcut-count">–</span>
+          </button>
+          <button type="button" class="shortcut-btn accent-btn" data-accent="atamadaka" aria-pressed="false">
+            <svg class="accent-shape" viewBox="0 0 48 18" aria-hidden="true"><polyline points="6,4 18,14 30,14 42,14"/><circle cx="6" cy="4" r="2.6"/><circle cx="18" cy="14" r="2.6"/><circle cx="30" cy="14" r="2.6"/><circle class="particle" cx="42" cy="14" r="2.6"/></svg>
+            <span class="accent-name">頭高<span>Atamadaka · head-high</span></span>
+            <span class="shortcut-count">–</span>
+          </button>
+          <button type="button" class="shortcut-btn accent-btn" data-accent="nakadaka" aria-pressed="false">
+            <svg class="accent-shape" viewBox="0 0 48 18" aria-hidden="true"><polyline points="6,14 18,4 30,14 42,14"/><circle cx="6" cy="14" r="2.6"/><circle cx="18" cy="4" r="2.6"/><circle cx="30" cy="14" r="2.6"/><circle class="particle" cx="42" cy="14" r="2.6"/></svg>
+            <span class="accent-name">中高<span>Nakadaka · middle-high</span></span>
+            <span class="shortcut-count">–</span>
+          </button>
+          <button type="button" class="shortcut-btn accent-btn" data-accent="odaka" aria-pressed="false">
+            <svg class="accent-shape" viewBox="0 0 48 18" aria-hidden="true"><polyline points="6,14 18,4 30,4 42,14"/><circle cx="6" cy="14" r="2.6"/><circle cx="18" cy="4" r="2.6"/><circle cx="30" cy="4" r="2.6"/><circle class="particle" cx="42" cy="14" r="2.6"/></svg>
+            <span class="accent-name">尾高<span>Odaka · tail-high</span></span>
+            <span class="shortcut-count">–</span>
+          </button>
+        </div>
+        <p id="filter-status" class="side-hint" aria-live="polite"></p>
+      </section>
+    </aside>
+
     <!-- Quick choices beside the practice card (below it on a phone). The
          voice choices are read by js/app.js on every Play and Record; the
          devoicing drill needs data/refs/manifest.json, so it stays hidden
@@ -210,16 +250,22 @@
     <aside id="side-panel" class="side-panel no-refs" aria-label="Quick settings and drills">
       <section class="side-group" aria-labelledby="quick-voice-title">
         <h2 id="quick-voice-title" class="side-title">声<span>Voices</span></h2>
-        <p class="side-label">あなたの声<span>Your voice: you are scored against voices like it</span></p>
-        <div class="settings-segmented" role="radiogroup" aria-label="Your voice">
-          <button type="button" role="radio" aria-checked="true" class="segmented-btn active" data-quick="learnerGender" data-value="female">♀ 女性<span>Female</span></button>
-          <button type="button" role="radio" aria-checked="false" class="segmented-btn" data-quick="learnerGender" data-value="male">♂ 男性<span>Male</span></button>
+        <!-- One row per choice, label beside its buttons, to keep the panel
+             short. Your voice decides which reference voices you are scored
+             against; the model voice is the one you hear. -->
+        <div class="voice-grid">
+          <span class="voice-label" id="voice-label-you" title="Your voice: you are scored against voices like it">あなたの声<span>You · scored as</span></span>
+          <div class="settings-segmented" role="radiogroup" aria-labelledby="voice-label-you">
+            <button type="button" role="radio" aria-checked="true" class="segmented-btn active" data-quick="learnerGender" data-value="female">♀ 女性</button>
+            <button type="button" role="radio" aria-checked="false" class="segmented-btn" data-quick="learnerGender" data-value="male">♂ 男性</button>
+          </div>
+          <span class="voice-label" id="voice-label-model" title="Model voice: the voice you hear">お手本の声<span>Model · heard</span></span>
+          <div class="settings-segmented" role="radiogroup" aria-labelledby="voice-label-model">
+            <button type="button" role="radio" aria-checked="true" class="segmented-btn active" data-quick="voiceGender" data-value="female">♀ 女性</button>
+            <button type="button" role="radio" aria-checked="false" class="segmented-btn" data-quick="voiceGender" data-value="male">♂ 男性</button>
+          </div>
         </div>
-        <p class="side-label">お手本の声<span>Model voice you hear</span></p>
-        <div class="settings-segmented" role="radiogroup" aria-label="Model voice">
-          <button type="button" role="radio" aria-checked="true" class="segmented-btn active" data-quick="voiceGender" data-value="female">♀ 女性<span>Female</span></button>
-          <button type="button" role="radio" aria-checked="false" class="segmented-btn" data-quick="voiceGender" data-value="male">♂ 男性<span>Male</span></button>
-        </div>
+        <p class="side-credit voice-credit">音声: VOICEVOX Nemo</p>
       </section>
 
       <section class="side-group devoicing-group" aria-labelledby="devoicing-title">
@@ -234,7 +280,6 @@
         <button type="button" class="shortcut-btn shortcut-all active" data-focus="all" aria-pressed="true">すべて<span>All words</span></button>
         <p id="devoicing-status" class="side-hint" aria-live="polite"></p>
       </section>
-      <p class="side-credit">音声: VOICEVOX Nemo</p>
     </aside>
   </main>
 </div>
