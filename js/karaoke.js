@@ -14,8 +14,18 @@
 //
 // Timeline, in seconds, with t = 0 where the reference starts speaking:
 //
-//   recording:  |-- count-in --|-- tol --|====== speech ======|-- tol --|
-//   karaoke t:  -countIn-tol   -tol      0                    span  span+tol
+//   mic open:   |-- count-in --|-m-|====== speech ======|-m-|
+//   recording:                 |-m-|====== speech ======|-m-|
+//   karaoke t:  -countIn-m     -m  0                    span span+m
+//
+// The bar and the recording are the reference's speech region plus a small
+// margin m either side (BASE_BAR_MARGIN_S, 0.15 s at 1.0x).
+// The mic opens at the count-in but nothing is kept until the cursor enters
+// the bar (PitchDetect's preRollMs): count-in audio is neither judged nor
+// sent. It used to be both, and the mic's own start-up click in it was
+// tracked as voice, read as the learner's start, and shifted the whole take.
+// The timing tolerance (early/late, alignment shift) is separate from the
+// bar and still applies.
 //
 // The time bar runs from -tol to span+tol: "zero minus tolerance" to "the
 // TTS audio's end plus tolerance". Every tolerance is a duration, so each one
@@ -32,8 +42,21 @@
   // 0.05 grid and accepts 0.5-2.0; these four are all on that grid.
   var SPEEDS = [0.75, 0.9, 1.0, 1.2];
 
-  // Bar margin either side of the reference speech, at 1.0x.
+  // Timing tolerance either side of the reference speech, at 1.0x: how early
+  // or late a start may be before it is called early/late, and how far the
+  // final alignment may shift the take.
   var BASE_TOLERANCE_S = 0.5;
+  // How far the time bar -- and so the recording -- extends either side of
+  // the reference speech, at 1.0x (scaled by 1/speed like every duration).
+  // Small: the bar is essentially the speech region, with just enough either
+  // side that a slightly early start or a trailing last mora is not cut off.
+  // (It was the tolerance, which recorded and showed 0.5 s on each side.)
+  var BASE_BAR_MARGIN_S = 0.15;
+  // An onset this close to the bar's opening is voice that was already there
+  // when recording began. ~3 tracker hops; the onset is back-dated to the
+  // first hop of its run, so a voice present from the start lands in the
+  // first one. Kept well under the margin so a start inside it is not early.
+  var EARLY_EDGE_S = 0.03;
   // How far a hop may sit from its mora's window and still be judged against
   // it. Learners rarely land a mora boundary to within one 10 ms hop, and a
   // frame scored against the neighbouring mora's pitch would flash red on
@@ -132,6 +155,16 @@
         particle: !!m.is_particle,
       };
     });
+    // The level a mora with no pitch (devoiced, or っ) is drawn at: the last
+    // pitched mora before it, or -- when it comes first, like the し of
+    // しけん -- the next one. Its dashed outline and any voice heard on it
+    // are both drawn here, so the two always line up.
+    moras.forEach(function (m, i) {
+      if (m.rel != null) return;
+      for (var b = i - 1; b >= 0; b--) if (moras[b].rel != null) { m.outlineLevel = moras[b].rel; return; }
+      for (var a = i + 1; a < moras.length; a++) if (moras[a].rel != null) { m.outlineLevel = moras[a].rel; return; }
+      m.outlineLevel = 0;
+    });
     var span = moras[moras.length - 1].end;
     // Where voicing should stop: the end of the last mora that carries pitch.
     // A final devoiced mora (the す of です) is whispered, so the live tracker
@@ -142,11 +175,19 @@
       if (moras[v].rel != null) { voicedEnd = moras[v].end; break; }
     }
     var voiceStart = 0;
+    // Where voicing would start if a devoiced word mora before the first
+    // pitched one were said aloud -- the し of しけん. A learner who voices it
+    // starts there, not at voiceStart; aligning that onset to voiceStart
+    // would slide the voiced し onto け and hide the very error the red dots
+    // exist to show. See expectedOnset() in createScorer.
+    var voicedDevoicedStart = null;
     for (var f = 0; f < moras.length; f++) {
       if (moras[f].rel != null) { voiceStart = moras[f].voiceStart; break; }
+      if (voicedDevoicedStart === null && moras[f].scored) voicedDevoicedStart = moras[f].voiceStart;
     }
     var tolerance = toleranceFor(s);
     var countIn = countInFor(s);
+    var margin = BASE_BAR_MARGIN_S / s;
 
     var rels = moras.filter(function (m) { return m.rel != null; }).map(function (m) { return m.rel; });
     var lo = rels.length ? Math.min.apply(null, rels) : -3;
@@ -177,17 +218,21 @@
       speed: s,
       tolerance: tolerance,
       slack: slackFor(s),
+      // The count-in runs before the recording starts: the caller passes it
+      // to PitchDetect as preRollMs, so recording time 0 is the bar's start.
       countIn: countIn,
       beat: countIn / COUNT_IN_BEATS,
       // Where reference speech is cued, in recording seconds. Sent to the
       // server as karaokeLeadInS (plus the recorder's own start offset).
-      leadIn: countIn + tolerance,
+      leadIn: margin,
       span: span,
       voiceStart: voiceStart,
+      voicedDevoicedStart: voicedDevoicedStart,
       voicedEnd: voicedEnd,
-      barStart: -tolerance,
-      barEnd: span + tolerance,
-      totalS: countIn + tolerance + span + tolerance,
+      barStart: -margin,
+      barEnd: span + margin,
+      // Length of the recording, count-in excluded.
+      totalS: margin + span + margin,
       moras: moras,
       range: { min: lo - pad, max: hi + pad },
       voiceRels: voiceRels,
@@ -293,6 +338,8 @@
   // where status is one of
   //   'hit'      within PITCH_TOLERANCE_ST of a reference bar
   //   'miss'     voiced over a bar, but outside tolerance
+  //   'voiced'   voiced on a word mora that should be silent (devoiced, っ):
+  //              drawn red on its dashed outline
   //   'idle'     voiced inside the time bar with no bar to judge against
   //              (a gap, or a devoiced mora, which carries no pitch)
   //   'out'      outside the time bar altogether (count-in, after the end)
@@ -383,10 +430,20 @@
       return Math.max(-timeline.tolerance, Math.min(timeline.tolerance, value));
     }
 
+    // Where in the reference the learner's onset should be aligned to.
+    // Normally the first voiced sound (timeline.voiceStart). When the word
+    // opens with a devoiced mora, a learner who says it aloud starts on it
+    // instead, so the onset goes to whichever of the two it is nearer.
+    function expectedOnset(start) {
+      var alt = timeline.voicedDevoicedStart;
+      if (alt == null || start === null) return timeline.voiceStart;
+      return Math.abs(start - alt) < Math.abs(start - timeline.voiceStart) ? alt : timeline.voiceStart;
+    }
+
     function toReference(rawT) {
       if (fixedMap) return fixedMap(rawT);
       if (onset === null) return rawT;
-      return rawT - clampTol(onset - timeline.voiceStart);
+      return rawT - clampTol(onset - expectedOnset(onset));
     }
 
     function push(frame) {
@@ -434,9 +491,17 @@
           // the whole sentence's shape, but with no verdict either way.
           judged.status = 'context';
           judged.mapped = exact.rel + deviation(st, exact, exact.index);
+        } else if (exact && exact.scored && exact.rel == null) {
+          // Voice on a word mora that should carry none -- a devoiced vowel
+          // said aloud, or sound through the silence of っ. That is the
+          // error, so it is drawn red on the mora's dashed outline rather
+          // than left as an invisible gap. Its height is the outline's: the
+          // point is that there was voice at all, not what pitch it had.
+          judged.status = 'voiced';
+          judged.mapped = exact.outlineLevel;
+          perMora[exact.index].loud += 1;
         } else {
           judged.status = 'idle';
-          if (exact && exact.scored && exact.rel == null) perMora[exact.index].loud += 1;
         }
         judged.moraIndex = exact ? exact.index : null;
         frames.push(judged);
@@ -509,7 +574,13 @@
     function timingIssue(onsetS, endS, ranPastEnd) {
       var tol = timeline.tolerance;
       if (onsetS === null) return 'none';
+      // Nothing before the bar is recorded, so with a margin before the
+      // speech, voice already present when the bar opens -- within the first
+      // few hops -- means the learner started before the bar, i.e. early.
+      // With no margin the bar opens exactly where speech is due, so voice
+      // there is on time and an early start cannot be told apart from it.
       if (onsetS < -tol) return 'early';
+      if (timeline.leadIn > EARLY_EDGE_S && onsetS <= timeline.barStart + EARLY_EDGE_S) return 'early';
       if (onsetS > tol) return 'late';
       if (ranPastEnd) return 'cut_off';
       if (endS - timeline.voicedEnd > tol) return 'too_slow';
@@ -523,13 +594,14 @@
     // stopped after one syllable must not be stretched over the whole bar).
     function finalMap(start, end, stretch) {
       if (start === null) return null;
+      var target = expectedOnset(start);
       if (!stretch) {
-        var only = clampTol(start - timeline.voiceStart);
+        var only = clampTol(start - target);
         return function (rawT) { return rawT - only; };
       }
       var rawSpan = end - start;
-      var refSpan = timeline.voicedEnd - timeline.voiceStart;
-      var shift = clampTol(start - timeline.voiceStart);
+      var refSpan = timeline.voicedEnd - target;
+      var shift = clampTol(start - target);
       if (rawSpan > 0 && refSpan > 0) {
         var scale = refSpan / rawSpan;
         // Only a clear difference in pace is stretched. The end anchor is the
@@ -539,8 +611,8 @@
         // pushed こ out of its own window. Small differences are left to the
         // slack instead.
         if (Math.abs(scale - 1) > MIN_STRETCH && scale >= 0.67 && scale <= 1.5
-            && Math.abs(start - timeline.voiceStart) <= timeline.tolerance) {
-          return function (rawT) { return timeline.voiceStart + (rawT - start) * scale; };
+            && Math.abs(start - target) <= timeline.tolerance) {
+          return function (rawT) { return target + (rawT - start) * scale; };
         }
       }
       return function (rawT) { return rawT - shift; };
@@ -585,6 +657,9 @@
           cleaned.forEach(function (frame) { pass.push(frame); });
           var result = pass.summary();
           result.frames = pass.frames;
+          // The raw -> reference mapping the frames were drawn with, so the
+          // view can put its cursor where the newest hop is drawn.
+          result.map = map;
           return result;
         }
       }
@@ -780,6 +855,8 @@
       // a red cursor reads as a miss.
       cursor: cssVar(container, '--accent-learner', '#2f6fb5'),
       learner: cssVar(container, '--fg', '#2b2b2b'),
+      margin: cssVar(container, '--karaoke-margin', 'rgba(127,127,127,0.22)'),
+      marginHatch: cssVar(container, '--karaoke-margin-hatch', 'rgba(127,127,127,0.35)'),
       fg: cssVar(container, '--fg', '#222'),
     };
 
@@ -811,37 +888,64 @@
     var halfBand = 0;
     resize();
 
+    function drawMargin(x0, x1) {
+      if (x1 - x0 < 0.5) return;
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(x0, 0, x1 - x0, height);
+      ctx.clip();
+      ctx.fillStyle = colors.margin;
+      ctx.fillRect(x0, 0, x1 - x0, height);
+      ctx.strokeStyle = colors.marginHatch;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      for (var hx = x0 - height; hx < x1; hx += 6) {
+        ctx.moveTo(hx, height);
+        ctx.lineTo(hx + height, 0);
+      }
+      ctx.stroke();
+      ctx.restore();
+      // The edge of the speech region.
+      var edge = x0 === 0 ? x1 : x0;
+      ctx.strokeStyle = colors.fg;
+      ctx.globalAlpha = 0.35;
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath();
+      ctx.moveTo(edge, 0);
+      ctx.lineTo(edge, height);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.globalAlpha = 1;
+    }
+
     function draw(t, frames) {
       last = { t: t, frames: frames };
       ctx.clearRect(0, 0, width, height);
 
-      // Tolerance zones either side of the speech, lightly shaded so the
-      // learner can see the bar is forgiving there rather than empty.
-      ctx.fillStyle = colors.grid;
-      ctx.globalAlpha = 0.35;
-      ctx.fillRect(0, 0, x(0), height);
-      ctx.fillRect(x(timeline.span), 0, width - x(timeline.span), height);
-      ctx.globalAlpha = 1;
+      // The margins either side of the speech: recorded, but not where
+      // speech is due. Greyed and hatched, with a line where the speech
+      // region starts and ends, so a dot or the cursor there does not read
+      // as part of the sentence.
+      drawMargin(0, x(0));
+      drawMargin(x(timeline.span), width);
 
       // Reference pitch bars. Each is as tall as the hit tolerance, so "the
       // dot is inside the bar" and "this hop is green" are the same thing.
-      var previousRel = null;
       timeline.moras.forEach(function (m) {
         var x0 = x(m.start) + 1;
         var w = Math.max(2, x(m.end) - x(m.start) - 2);
         if (m.rel == null) {
-          // A devoiced mora has no pitch to match: drawn as an outline at the
-          // previous level so the timing is still visible.
-          var level = previousRel != null ? previousRel : (timeline.range.min + timeline.range.max) / 2;
+          // A devoiced mora has no pitch to match: drawn as an outline at
+          // the neighbouring pitch so the timing is still visible. Voice
+          // heard on it is drawn red on the same outline.
           ctx.strokeStyle = colors.fg;
           ctx.globalAlpha = 0.4;
           ctx.setLineDash([4, 3]);
-          ctx.strokeRect(x0, y(level) - halfBand, w, halfBand * 2);
+          ctx.strokeRect(x0, y(m.outlineLevel) - halfBand, w, halfBand * 2);
           ctx.setLineDash([]);
           ctx.globalAlpha = 1;
           return;
         }
-        previousRel = m.rel;
         ctx.fillStyle = colors.bar;
         ctx.globalAlpha = m.scored ? 1 : 0.55;
         ctx.fillRect(x0, y(m.rel) - halfBand, w, halfBand * 2);
@@ -866,7 +970,8 @@
       // across them draws pitch that was never there.
       frames.forEach(function (f) {
         if (f.mapped == null) return;
-        ctx.fillStyle = f.status === 'hit' ? colors.hit : f.status === 'miss' ? colors.miss : colors.learner;
+        ctx.fillStyle = f.status === 'hit' ? colors.hit
+          : (f.status === 'miss' || f.status === 'voiced') ? colors.miss : colors.learner;
         ctx.beginPath();
         ctx.arc(x(f.t), y(f.mapped), 2.2, 0, Math.PI * 2);
         ctx.fill();

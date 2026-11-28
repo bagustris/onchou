@@ -58,6 +58,12 @@
   // first, per the spec's "max duration auto-stop, e.g. 3s" suggestion.
   var MAX_DURATION_MS = 3000;
 
+  // With a pre-roll (opts.preRollMs), how long before frame time zero the
+  // MediaRecorder is started. A setTimeout can fire late; starting early
+  // means it never cuts into the bar, and the measured head start is
+  // reported by recordingOffsetMs().
+  var RECORDER_HEAD_START_MS = 100;
+
   var state = null; // set while a recording is in progress; null otherwise
 
   function nowMs() {
@@ -304,6 +310,15 @@
           onAudio(blob && blob.size > 0 ? blob : null);
         }
 
+        // opts.preRollMs: the mic is open but nothing is kept for this long
+        // (the karaoke's count-in). Frames before it are dropped, frame time
+        // zero is its end, and elapsedMs() reads negative until then. The mic
+        // still opens up front: a fresh stream's first few hundred ms carry
+        // the device's start-up click and the gain control settling, which
+        // the tracker heard as voice and the karaoke took for an early start.
+        var preRollMs = (typeof opts.preRollMs === 'number' && opts.preRollMs > 0) ? opts.preRollMs : 0;
+        var recorderTimeoutId = null;
+
         var MediaRecorderCtor = mediaRecorderCtor();
         if (onAudio && MediaRecorderCtor) {
           try {
@@ -323,11 +338,36 @@
             // callback, or app.js would wait forever for playback that is
             // never coming.
             recorder.onerror = function () { deliverAudio(null); };
+            // With a pre-roll the recorder is started by startRecorderLater(),
+            // once frame time zero is known.
+            if (!preRollMs) {
+              recorder.start();
+              recorderStartedAt = nowMs();
+            }
+          } catch (e) {
+            recorder = null;
+          }
+        }
+
+        function startRecorderNow() {
+          recorderTimeoutId = null;
+          if (stopped || !recorder || recorder.state !== 'inactive') return;
+          try {
             recorder.start();
             recorderStartedAt = nowMs();
           } catch (e) {
             recorder = null;
+            deliverAudio(null);
           }
+        }
+
+        // Starts the recorder a little before frame time zero, so a late
+        // timer never cuts off the start of the bar. recordingOffsetMs()
+        // reports the measured head start, which is what the server needs.
+        function startRecorderLater() {
+          if (!preRollMs || !recorder) return;
+          var due = clockZeroAt + preRollMs - RECORDER_HEAD_START_MS - nowMs();
+          recorderTimeoutId = setTimeout(startRecorderNow, Math.max(0, due));
         }
         var startTime = nowMs();
         var intervalId = null;
@@ -355,6 +395,10 @@
         var clockZeroAt = startTime;
 
         function emit(frame) {
+          if (preRollMs) {
+            if (frame.tMs < preRollMs) return;
+            frame = { tMs: frame.tMs - preRollMs, hz: frame.hz };
+          }
           trace.push(frame);
           if (onFrame) {
             // A throwing caller must not kill the capture loop mid-take.
@@ -442,17 +486,19 @@
         }
 
         function elapsedMs() {
-          if (clock === 'audio') return Math.max(0, (ctx.currentTime - clockZeroCtx) * 1000);
-          return nowMs() - startTime;
+          if (clock === 'audio') return Math.max(0, (ctx.currentTime - clockZeroCtx) * 1000) - preRollMs;
+          return nowMs() - startTime - preRollMs;
         }
 
         // How much audio the MediaRecorder had already captured when frame
         // time zero began. The karaoke tells the server where in the
         // *recording* speech was cued, and the recording starts a little
-        // before the tap does (addModule is asynchronous).
+        // before frame time zero: before the tap without a pre-roll
+        // (addModule is asynchronous), RECORDER_HEAD_START_MS before the end
+        // of the pre-roll with one.
         function recordingOffsetMs() {
           if (recorderStartedAt === null) return 0;
-          return Math.max(0, clockZeroAt - recorderStartedAt);
+          return Math.max(0, clockZeroAt + preRollMs - recorderStartedAt);
         }
 
         if (!trackerFactory) startPolling();
@@ -487,6 +533,7 @@
           stopped = true;
           if (intervalId !== null) clearInterval(intervalId);
           if (stopTimeoutId !== null) clearTimeout(stopTimeoutId);
+          if (recorderTimeoutId !== null) clearTimeout(recorderTimeoutId);
           // Stop the recorder BEFORE the tracks it reads: killing the tracks
           // first can end the take without a final flush on some
           // implementations, losing the last chunk (or all of it, for a very
@@ -542,6 +589,9 @@
             elapsedMs: elapsedMs,
             recordingOffsetMs: recordingOffsetMs,
           };
+          // Frame time zero is fixed by now (the tap is live), so the
+          // recorder's start can be scheduled against it.
+          startRecorderLater();
           return true;
         }
 

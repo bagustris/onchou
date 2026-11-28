@@ -21,11 +21,31 @@ The coach judges a take after it ends. Two things it cannot do from there:
 With the coach and the karaoke setting both on, Record starts a guided take:
 
 ```
-recording:  |-- count-in --|-- tol --|====== reference speech ======|-- tol --|
-karaoke t:                 -tol      0                              span     span+tol
+mic open:   |-- count-in --|-m-|====== reference speech ======|-m-|
+recording:                 |-m-|====== reference speech ======|-m-|
+karaoke t:                 -m   0                              span span+m
 ```
 
+- The **time bar and the recording are the speech region plus a small
+  margin m** (`BASE_BAR_MARGIN_S = 0.15` s at 1.0x, ÷ speed), so the
+  count-in ends 0.15 s before speech is due. The margin keeps a slightly
+  early start or a trailing last mora from being cut off. Voice already
+  present when the bar opens reads as **early**; voice still present at its
+  end reads as **cut off**. The 0.5 s timing tolerance is separate and still
+  governs late / too-slow / too-fast and how far the alignment may shift the
+  take.
+- The **cursor follows the newest pitch hop** rather than the audio clock,
+  through the same alignment the hops are drawn with, so it always sits on
+  the current pitch.
+
 - A **count-in** (3 beats) gives the learner time to look up from the button.
+  The mic opens at its start but nothing is recorded or judged until the
+  cursor enters the bar (`PitchDetect`'s `preRollMs`). When the count-in was
+  recorded, the mic's own start-up click in it was tracked as voice. The
+  karaoke read that as the learner's start and shifted the whole take.
+  Opening the mic early also lets it warm up before the bar. Speech begun
+  during the count-in therefore shows as voice already present when the bar
+  opens, and that reads as **early**.
 - A **lyric line** shows the carrier sentence's hiragana, large, with the
   mora currently due highlighted. The kanji is dimmed for the take.
 - A **pitch lane** draws one bar per mora at the reference's own pitch

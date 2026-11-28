@@ -981,9 +981,17 @@ main.tutorial {
 
 :root {
   --karaoke-bar: rgba(120, 120, 120, 0.28);
+  /* The 0.15 s margins either side of the speech: greyed out and hatched so
+     they do not read as part of the sentence. */
+  --karaoke-margin: rgba(120, 120, 120, 0.22);
+  --karaoke-margin-hatch: rgba(120, 120, 120, 0.4);
 }
 @media (prefers-color-scheme: dark) {
-  :root { --karaoke-bar: rgba(200, 200, 200, 0.22); }
+  :root {
+    --karaoke-bar: rgba(200, 200, 200, 0.22);
+    --karaoke-margin: rgba(0, 0, 0, 0.35);
+    --karaoke-margin-hatch: rgba(200, 200, 200, 0.18);
+  }
 }
 
 .karaoke {
@@ -1049,7 +1057,7 @@ main.tutorial {
   background: var(--border);
 }
 .kt-zone { position: absolute; top: 0; bottom: 0; }
-.kt-tol { background: repeating-linear-gradient(45deg, transparent 0 4px, rgba(127, 127, 127, 0.25) 4px 8px); }
+.kt-tol { background: var(--karaoke-margin) repeating-linear-gradient(45deg, transparent 0 3px, var(--karaoke-margin-hatch) 3px 6px); }
 .kt-speech { background: rgba(127, 127, 127, 0.15); }
 .kt-fill {
   position: absolute;

@@ -74,6 +74,18 @@ function imitation(timeline, { key = 7, delay = 0, stretch = 1, flat = false } =
   };
 }
 
+// The same timeline with the bar (and so the recording) widened by `margin`
+// seconds either side of the speech, as it was before the bar was cut to the
+// speech region. Keeps the margin-dependent timing rules covered.
+function withMargin(timeline, margin) {
+  return Object.assign({}, timeline, {
+    leadIn: margin,
+    barStart: -margin,
+    barEnd: timeline.span + margin,
+    totalS: timeline.span + 2 * margin,
+  });
+}
+
 function score(timeline, stAt) {
   const scorer = Karaoke.createScorer(timeline);
   frames(timeline, stAt).forEach((f) => scorer.push(f));
@@ -91,14 +103,21 @@ test('tolerances scale with 1/speed', () => {
   near(Karaoke.toleranceFor('x'), Karaoke.BASE_TOLERANCE_S);
 });
 
-test('timeline puts t=0 at the first mora and spans -tol to end+tol', () => {
+test('timeline puts t=0 at the first mora and the bar is the speech region plus 0.15 s', () => {
   const tl = Karaoke.buildTimeline(reference(), 1.0);
   near(tl.moras[0].start, 0);
   near(tl.span, 0.66);
-  near(tl.barStart, -tl.tolerance);
-  near(tl.barEnd, tl.span + tl.tolerance);
-  near(tl.leadIn, tl.countIn + tl.tolerance);
-  near(tl.totalS, tl.countIn + tl.tolerance * 2 + tl.span);
+  near(tl.barStart, -0.15);
+  near(tl.barEnd, tl.span + 0.15);
+  // The count-in is a pre-roll, not part of the recording: recording time 0
+  // is the bar's start, 0.15 s before speech is due.
+  near(tl.leadIn, 0.15);
+  near(tl.totalS, tl.span + 0.3);
+  assert.ok(tl.countIn > 0);
+  // The margin is a duration, so it scales with 1/speed.
+  near(Karaoke.buildTimeline(reference(0.75), 0.75).leadIn, 0.15 / 0.75);
+  // The timing tolerance is separate from the bar and still applies.
+  assert.ok(tl.tolerance > 0);
   assert.strictEqual(tl.text, 'さくらです');
 });
 
@@ -166,8 +185,12 @@ test('an octave error from the tracker is folded, not scored as a miss', () => {
 test('frames outside the bar are "out", and gaps are "idle"', () => {
   const tl = Karaoke.buildTimeline(reference(), 1.0);
   const { frames: judged } = score(tl, () => 3);
-  const countIn = judged.filter((f) => f.t < tl.barStart);
-  assert.ok(countIn.length > 0 && countIn.every((f) => f.status === 'out'));
+  // The recording starts at the bar, so a normal take has nothing before it.
+  assert.ok(judged.every((f) => f.rawT >= tl.barStart - 1e-9));
+  // A frame that does land outside the bar (before or after) is 'out'.
+  const scorer = Karaoke.createScorer(tl);
+  assert.strictEqual(scorer.push({ tMs: -50, hz: 150 }).status, 'out');
+  assert.strictEqual(scorer.push({ tMs: (tl.totalS + 0.05) * 1000, hz: 150 }).status, 'out');
   // Inside the devoiced す and the tolerance tail there is no bar to match.
   const inSu = judged.filter((f) => f.t >= tl.moras[4].start + tl.slack && f.t < tl.moras[4].end);
   assert.ok(inSu.length > 0 && inSu.every((f) => f.status === 'idle'), 'devoiced mora is idle');
@@ -179,20 +202,47 @@ test('starting later than the tolerance reads as late', () => {
   assert.strictEqual(summary.timing, 'late');
 });
 
-test('voicing in the count-in reads as early', () => {
-  const tl = Karaoke.buildTimeline(reference(), 1.0);
-  const { summary } = score(tl, imitation(tl, { delay: -(tl.tolerance + 0.15) }));
+test('with a bar margin, voicing already there when the bar opens reads as early', () => {
+  // Nothing before the bar is recorded, so an early start shows up as voice
+  // present at the bar's first hop. Only meaningful when the bar opens
+  // before speech is due; the shipped bar has no margin.
+  const tl = withMargin(Karaoke.buildTimeline(reference(), 1.0), 0.5);
+  const { summary } = score(tl, imitation(tl, { delay: -(0.5 + 0.15) }));
   assert.strictEqual(summary.timing, 'early');
+  const onTime = score(tl, imitation(tl, { key: 6, delay: -0.35 })).summary;
+  assert.strictEqual(onTime.timing, 'none');
+});
+
+test('voice at the start of a margin-less bar is on time, not early', () => {
+  const tl = withMargin(Karaoke.buildTimeline(reference(), 1.0), 0);
+  const { summary } = score(tl, imitation(tl, { key: 6 }));
+  assert.strictEqual(summary.timing, 'none');
+});
+
+test('the shipped 0.15 s margin: a slightly early start is kept, an earlier one is early', () => {
+  const tl = Karaoke.buildTimeline(reference(), 1.0);
+  // 0.1 s early: inside the margin, so recorded whole and on time.
+  const slight = score(tl, imitation(tl, { key: 6, delay: -0.1 })).summary;
+  assert.strictEqual(slight.score, 100);
+  assert.strictEqual(slight.timing, 'none');
+  // 0.3 s early: already speaking when the bar opens.
+  const before = score(tl, imitation(tl, { key: 6, delay: -0.3 })).summary;
+  assert.strictEqual(before.timing, 'early');
 });
 
 test('speaking far slower than the reference reads as too slow', () => {
-  const tl = Karaoke.buildTimeline(reference(), 1.0);
   // 1.6x slower keeps the onset on time but ends ~0.4 s after the reference;
-  // with this 0.66 s sentence the end is still inside the bar.
-  const stretched = Karaoke.buildTimeline(reference(), 1.0);
+  // with a bar margin the end is still inside the bar.
+  const stretched = withMargin(Karaoke.buildTimeline(reference(), 1.0), 0.5);
   stretched.tolerance = 0.2; // tighter than the default so 1.6x lands outside it
   const { summary } = score(stretched, imitation(stretched, { stretch: 1.6 }));
   assert.strictEqual(summary.timing, 'too_slow');
+});
+
+test('with the shipped margin, speaking far slower runs past the end', () => {
+  const tl = Karaoke.buildTimeline(reference(), 1.0);
+  const { summary } = score(tl, imitation(tl, { stretch: 1.6 }));
+  assert.strictEqual(summary.timing, 'cut_off');
 });
 
 test('speech still going at the end of the bar is cut off', () => {
@@ -256,12 +306,35 @@ test('a correct reading started late (within tolerance) still scores 100%', () =
   // Measured in Chrome: a 0.15 s offset, normal when reading along, put every
   // hop over the previous mora's bar and scored 1 of 4 before the take was
   // aligned to the reference.
-  const tl = Karaoke.buildTimeline(reference(), 1.0);
+  // Early starts need a bar margin to be recorded at all; late ones are
+  // covered by the shipped, margin-less bar too.
+  const tl = withMargin(Karaoke.buildTimeline(reference(), 1.0), 0.5);
   for (const delay of [-0.3, -0.15, 0.15, 0.3]) {
     const { summary } = score(tl, imitation(tl, { key: 6, delay }));
     assert.strictEqual(summary.score, 100, `delay ${delay}: ${summary.score}`);
     assert.strictEqual(summary.timing, 'none', `delay ${delay}`);
   }
+  const shipped = Karaoke.buildTimeline(reference(), 1.0);
+  for (const delay of [0.05, 0.15]) {
+    const { summary } = score(shipped, imitation(shipped, { key: 6, delay }));
+    assert.strictEqual(summary.score, 100, `shipped, delay ${delay}: ${summary.score}`);
+  }
+});
+
+test('the snapshot exposes the mapping its hops are drawn with', () => {
+  // The live cursor follows the newest hop through this mapping, so it sits
+  // exactly where the current pitch is drawn.
+  const tl = Karaoke.buildTimeline(reference(), 1.0);
+  const scorer = Karaoke.createScorer(tl);
+  const all = frames(tl, imitation(tl, { key: 6, delay: 0.15 }));
+  const half = all.slice(0, Math.floor(all.length * 0.7));
+  half.forEach((f) => scorer.push(f));
+  const snap = scorer.snapshot();
+  assert.strictEqual(typeof snap.map, 'function');
+  const newest = snap.frames[snap.frames.length - 1];
+  near(snap.map(scorer.frames[scorer.frames.length - 1].rawT), newest.t);
+  // A late start is drawn shifted back onto the reference.
+  assert.ok(snap.map(0.3) < 0.3);
 });
 
 test('a correct reading at a clearly different pace still scores 100%', () => {
@@ -351,6 +424,42 @@ test('a devoiced word mora counts, and is right when kept quiet', () => {
   const sung = score(tl, (t) => (t >= tl.moras[1].start && t < tl.moras[1].end ? 5 : base(t))).summary;
   assert.strictEqual(sung.moras[1].status, 'miss');
   assert.strictEqual(sung.moraHits, 2);
+  // ...and that voice is drawn, red, on し's dashed outline (the level of
+  // the pitched mora before it), not left as an invisible gap.
+  const drawn = score(tl, (t) => (t >= tl.moras[1].start && t < tl.moras[1].end ? 5 : base(t))).frames
+    .filter((f) => f.status === 'voiced');
+  assert.ok(drawn.length > 0, 'voice on the devoiced mora is drawn');
+  assert.ok(drawn.every((f) => f.moraIndex === 1 && f.mapped === tl.moras[1].outlineLevel));
+  near(tl.moras[1].outlineLevel, -1.0);
+});
+
+test('a devoiced first mora is outlined at the next pitched mora', () => {
+  // しけん-like: し(devoiced) け ん + です.
+  const lengths = [0.14, 0.15, 0.09, 0.1, 0.1];
+  const kana = ['し', 'け', 'ん', 'で', 'す'];
+  const rel = [null, 1.7, 0.0, -5.1, null];
+  let cursor = 0.1;
+  const moras = kana.map((k, i) => {
+    const start = cursor;
+    cursor += lengths[i];
+    return { kana: k, devoiced: rel[i] === null, rel_semitones: rel[i], start_s: start, end_s: cursor,
+      is_particle: i === 3, is_scored: i < 4 };
+  });
+  const tl = Karaoke.buildTimeline({ moras }, 1.0);
+  near(tl.moras[0].outlineLevel, 1.7);
+
+  // Whispered し (only け onward voiced): all three word morae are right.
+  const base = imitation(tl, { key: 4 });
+  const quiet = score(tl, base);
+  assert.deepStrictEqual(quiet.summary.moras.slice(0, 3).map((m) => m.status), ['hit', 'hit', 'hit']);
+  assert.ok(!quiet.frames.some((f) => f.status === 'voiced'));
+
+  // し said aloud: its onset is aligned to し, not slid onto け, so し is a
+  // miss drawn as red dots while け and ん stay right.
+  const inShi = (t) => t >= tl.moras[0].start && t < tl.moras[0].end;
+  const sung = score(tl, (t) => (inShi(t) ? 4 + 2 : base(t)));
+  assert.deepStrictEqual(sung.summary.moras.slice(0, 3).map((m) => m.status), ['miss', 'hit', 'hit']);
+  assert.ok(sung.frames.filter((f) => f.status === 'voiced').length >= 5, 'voiced し is drawn');
 });
 
 test('silence scores nothing rather than zero', () => {

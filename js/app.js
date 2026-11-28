@@ -868,9 +868,10 @@
   // The learner reads the carrier sentence's hiragana off a lyric line that
   // lights up mora by mora, paced by the VOICEVOX reference's own timing,
   // while their live pitch is drawn over the reference's per-mora pitch bars
-  // and each hop turns green or red. The recording window is fixed: a
-  // count-in, then the time bar from -tolerance to the reference's end plus
-  // tolerance, then it stops by itself. The take is submitted to the coach
+  // and each hop turns green or red. The recording window is fixed: the
+  // time bar from -tolerance to the reference's end plus tolerance, after a
+  // count-in that the mic is open for but does not record, then it stops by
+  // itself. The take is submitted to the coach
   // exactly like an ordinary recording, plus where speech was cued, so the
   // verdict and its feedback stay the coach's; the karaoke adds its own live
   // score and timing line on top. See js/karaoke.js for the timeline.
@@ -971,22 +972,25 @@
         return PitchDetect.startRecording({
           tracker: function (sampleRate) { return LivePitch.createTracker(sampleRate); },
           onFrame: function (frame) { session.scorer.push(frame); },
+          // The mic opens now, but the take starts when the cursor enters
+          // the bar: the count-in is neither recorded nor judged.
+          preRollMs: timeline.countIn * 1000,
           // The karaoke stops itself at the end of the bar; this is only the
           // backstop for a hidden tab, where animation frames stop entirely.
-          maxDurationMs: timeline.totalS * 1000 + 1500,
+          maxDurationMs: (timeline.countIn + timeline.totalS) * 1000 + 1500,
           onAutoStop: function (trace) { finishKaraoke(session, trace); },
           onAudio: function (blob) { receiveAttemptAudio(blob, seq); },
         }).then(function () {
           if (session.done) return;
           isRecording = true;
-          els.recIndicator.hidden = false;
+          // The REC indicator waits for the bar (karaokeTick): nothing is
+          // recorded during the count-in.
           els.recordBtn.disabled = false;
           els.recordBtn.textContent = 'Stop';
-          session.offsetS = PitchDetect.recordingOffsetMs() / 1000;
           attemptContext = {
             seq: seq,
             speed: speed,
-            karaokeLeadInS: timeline.leadIn + session.offsetS,
+            karaokeLeadInS: timeline.leadIn,
             karaokeToleranceS: timeline.tolerance,
           };
           session.raf = requestAnimationFrame(function () { karaokeTick(session); });
@@ -1012,12 +1016,24 @@
     var ms = PitchDetect.elapsedMs();
     if (ms === null) return;
     var timeline = session.timeline;
+    // Recording seconds: negative during the count-in, 0 where the bar and
+    // the recording start.
     var elapsed = ms / 1000;
 
-    if (elapsed < timeline.countIn) {
-      session.view.countIn(Karaoke.COUNT_IN_BEATS - Math.floor(elapsed / timeline.beat));
+    if (elapsed < 0) {
+      session.view.countIn(Karaoke.COUNT_IN_BEATS - Math.floor((elapsed + timeline.countIn) / timeline.beat));
     } else {
       session.view.countIn(0);
+      if (!session.recording) {
+        session.recording = true;
+        els.recIndicator.hidden = false;
+        // The recorder started a moment before the bar (PitchDetect's head
+        // start); the server needs that to find where speech was cued.
+        session.offsetS = PitchDetect.recordingOffsetMs() / 1000;
+        if (attemptContext && attemptContext.seq === session.seq) {
+          attemptContext.karaokeLeadInS = timeline.leadIn + session.offsetS;
+        }
+      }
     }
     // Re-judged from scratch every 50 ms rather than on every frame: the
     // snapshot replays the whole take, and 20 times a second is smooth
@@ -1027,7 +1043,16 @@
       session.snap = session.scorer.snapshot();
       session.snapAt = now;
     }
-    session.view.update(elapsed - timeline.leadIn, session.snap.frames, session.snap.moras);
+    // The cursor sits on the newest pitch hop, not on the audio clock: the
+    // tracker reports each hop half a window (plus the tap's buffering)
+    // late, and the hops are drawn shifted by the learner's measured start.
+    // Following the newest hop through the same mapping puts the cursor
+    // exactly where the current pitch is being drawn. Before the first hop
+    // (the count-in) the clock drives it.
+    var hops = session.scorer.frames;
+    var rawNow = hops.length ? hops[hops.length - 1].rawT : elapsed - timeline.leadIn;
+    var cursorT = session.snap.map ? session.snap.map(rawNow) : rawNow;
+    session.view.update(cursorT, session.snap.frames, session.snap.moras);
 
     if (elapsed >= timeline.totalS) {
       finishKaraoke(session, PitchDetect.stopRecording());
