@@ -39,6 +39,9 @@ def _gender_of(name: str) -> Gender:
     return "unknown"
 
 
+_TALK_TYPES = (None, "talk", "streaming_talk")
+
+
 def describe_voices(speakers: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Flatten /speakers into one entry per usable style."""
     voices: list[dict[str, Any]] = []
@@ -48,9 +51,11 @@ def describe_voices(speakers: list[dict[str, Any]]) -> list[dict[str, Any]]:
         for style in speaker.get("styles", []) or []:
             # Nemo ships singing styles alongside speaking ones in some
             # versions; only the talk styles make sense as a pronunciation
-            # reference.
+            # reference. Engine 0.26 labels its talk styles "streaming_talk";
+            # matching "talk" alone listed no voices at all, which hid the
+            # coach without an error.
             style_type = style.get("type", "talk")
-            if style_type not in (None, "talk"):
+            if style_type not in _TALK_TYPES:
                 continue
             voices.append({
                 "styleId": style.get("id"),

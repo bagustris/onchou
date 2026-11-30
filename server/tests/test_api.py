@@ -180,13 +180,25 @@ def test_oversized_upload_is_refused() -> None:
     assert response.status_code == 422, response.status_code
 
 
+
+def test_streaming_talk_styles_are_voices_and_singing_is_not() -> None:
+    """Engine 0.26 reports its talk styles as "streaming_talk"."""
+    from server.voices import describe_voices
+
+    voices = describe_voices([
+        {"name": "女声1", "styles": [{"name": "ノーマル", "id": 10005, "type": "streaming_talk"}]},
+        {"name": "男声1", "styles": [{"name": "ノーマル", "id": 10001, "type": "talk"}]},
+        {"name": "女声2", "styles": [{"name": "うた", "id": 6000, "type": "sing"}]},
+    ])
+    assert [v["styleId"] for v in voices] == [10005, 10001], voices
+
 def test_speed_must_be_sane_and_is_snapped() -> None:
     try:
         client, _ = _client()
     except Exception as exc:  # noqa: BLE001
         return _skip(f"test client unavailable ({exc})")
 
-    for speed in ["0.1", "0.49", "2.5", "100", "nan", "inf", "-1", "fast"]:
+    for speed in ["0.1", "0.24", "2.5", "100", "nan", "inf", "-1", "fast"]:
         for path in ("/api/reference", "/api/reference/detail"):
             response = client.get(
                 path, params={"reading": "ねこ", "accentNum": 1, "speed": speed}
@@ -195,7 +207,7 @@ def test_speed_must_be_sane_and_is_snapped() -> None:
 
     # Reaches the orchestrator snapped to the nearest 0.05, which keeps the
     # disk cache's key space bounded.
-    for sent, want in (("0.77", 0.75), ("1.0", 1.0), ("1.18", 1.2), ("0.5", 0.5)):
+    for sent, want in (("0.77", 0.75), ("1.0", 1.0), ("1.18", 1.2), ("0.5", 0.5), ("0.25", 0.25)):
         _StubOrchestrator.last_speed = None
         client.get(
             "/api/reference", params={"reading": "ねこ", "accentNum": 1, "speed": sent}

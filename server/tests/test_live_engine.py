@@ -92,6 +92,25 @@ def test_engine_listens_on_the_documented_port() -> None:
     assert ENGINE_URL.endswith("50121") or os.environ.get("VOICEVOX_URL"), ENGINE_URL
 
 
+
+def test_engine_voices_are_listed_with_a_gender() -> None:
+    """An empty list hides the coach in the browser with no error at all.
+
+    This is what happened when engine 0.26 renamed its style type from
+    "talk" to "streaming_talk".
+    """
+    if not AVAILABLE:
+        print("  skipped: no engine")
+        return
+    from server.voices import describe_voices
+
+    async def check(engine, agent):
+        voices = describe_voices(await engine.speakers())
+        genders = {v["gender"] for v in voices}
+        assert {"female", "male"} <= genders, voices
+
+    asyncio.run(_with_agent(check))
+
 def test_heiban_is_encoded_as_accent_equal_to_mora_count() -> None:
     """The assumption the whole accent mapping rests on.
 
@@ -224,17 +243,27 @@ def test_slower_reference_timing_matches_the_audio_actually_rendered() -> None:
 
         style = _style_id(engine)
         normal = await agent.build("あのひと", 2, style, speed=1.0)
-        slow = await agent.build("あのひと", 2, style, speed=0.75)
+        # 0.25 is the slowest the settings offer, and the furthest from the
+        # 1.0x the engine's prosody was trained at.
+        for speed in (0.75, 0.25):
+            slow = await agent.build("あのひと", 2, style, speed=speed)
 
-        want = normal.reference.duration_s / 0.75
-        got = slow.reference.duration_s
-        assert abs(got - want) <= 0.05 * want, f"duration {got:.3f}s, expected ~{want:.3f}s"
+            want = normal.reference.duration_s / speed
+            got = slow.reference.duration_s
+            assert abs(got - want) <= 0.05 * want, (
+                f"{speed}x: duration {got:.3f}s, expected ~{want:.3f}s"
+            )
 
-        info = sf.info(io.BytesIO(slow.wav))
-        actual = info.frames / info.samplerate
-        assert abs(actual - got) <= 0.05, (
-            f"reported {got:.3f}s but the WAV is {actual:.3f}s long"
-        )
+            info = sf.info(io.BytesIO(slow.wav))
+            actual = info.frames / info.samplerate
+            assert abs(actual - got) <= 0.05, (
+                f"{speed}x: reported {got:.3f}s but the WAV is {actual:.3f}s long"
+            )
+            # speedScale must not touch the pitch plan the pitch-accent mode
+            # draws and judges against.
+            assert [m.rel_semitones for m in slow.reference.moras] == [
+                m.rel_semitones for m in normal.reference.moras
+            ], f"{speed}x changed the pitch plan"
 
     asyncio.run(_with_agent(check))
 
