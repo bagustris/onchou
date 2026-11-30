@@ -66,7 +66,7 @@ guards against. The learner listens with Play first, then reads along.
 
 ## Speech rate
 
-A new setting offers 0.75×, 0.9×, 1.0× and 1.2×. It is VOICEVOX's
+A new setting offers 0.5×, 0.75×, 1.0× and 1.25×. It is VOICEVOX's
 `speedScale`, sent as `speed` on `/api/reference`, `/api/reference/detail`
 and `/api/attempt`. The server validates 0.5–2.0 and snaps to 0.05, because
 speed is part of the disk cache key. The client omits `speed` at 1.0, so

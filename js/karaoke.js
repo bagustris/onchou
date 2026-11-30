@@ -40,7 +40,7 @@
 
   // The speeds the settings panel offers. The server snaps any speed to a
   // 0.05 grid and accepts 0.5-2.0; these four are all on that grid.
-  var SPEEDS = [0.75, 0.9, 1.0, 1.2];
+  var SPEEDS = [0.5, 0.75, 1.0, 1.25];
 
   // Timing tolerance either side of the reference speech, at 1.0x: how early
   // or late a start may be before it is called early/late, and how far the

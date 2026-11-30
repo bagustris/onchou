@@ -160,7 +160,7 @@ just after it ends, and the take stops by itself. The coach then scores it
 as usual and adds whether you started early or late, or spoke too slowly or
 too fast. Turn it off in Settings to record freely.
 
-The speech-rate setting (0.75×–1.2×) slows down or speeds up the model
+The speech-rate setting (0.5×–1.25×) slows down or speeds up the model
 voice, and every timing tolerance scales with it. See
 `docs/superpowers/specs/2026-11-22-onchou-karaoke-design.md`.
 

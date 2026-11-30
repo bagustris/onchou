@@ -799,8 +799,14 @@
   // dependable enough to wait on unconditionally: on a machine with no
   // working audio output, play() never settles and neither 'playing' nor
   // 'ended' ever fires (verified in-browser), which would otherwise leave
-  // Compare's buttons disabled forever with no error shown.
+  // Compare's buttons disabled forever with no error shown. That is at 1.0x;
+  // attemptPlayCapMs() stretches it by 1/speed, like the recording cap.
   var ATTEMPT_PLAY_CAP_MS = 5000;
+
+  function attemptPlayCapMs() {
+    var speed = attemptContext && attemptContext.speed;
+    return ATTEMPT_PLAY_CAP_MS / (speed > 0 ? speed : 1);
+  }
 
   // Plays the held recording, resolving when it finishes (or rejecting if
   // the browser refuses to play it -- notably an autoplay block on the
@@ -816,7 +822,7 @@
         settled = true;
         cleanup();
         resolve();
-      }, ATTEMPT_PLAY_CAP_MS);
+      }, attemptPlayCapMs());
       function cleanup() {
         clearTimeout(capTimer);
         audio.removeEventListener('ended', onEnded);
@@ -980,9 +986,21 @@
   // verdict and its feedback stay the coach's; the pitch-accent mode adds its own live
   // score and timing line on top. See js/karaoke.js for the timeline.
 
+  // A free (non-pitch-accent-mode) take's length cap at 1.0x, matching
+  // PitchDetect's own default; divided by the speech rate when recording.
+  var FREE_TAKE_MS = 3000;
+
   function currentSpeed() {
     var value = Number(SettingsManager.get('speechRate'));
-    return isFinite(value) && value > 0 ? value : 1.0;
+    if (!(isFinite(value) && value > 0)) return 1.0;
+    // A rate saved before the options changed (0.9x, 1.2x) snaps to the
+    // nearest one offered, so a settings button is always lit.
+    if (typeof Karaoke !== 'undefined' && Karaoke.SPEEDS) {
+      value = Karaoke.SPEEDS.reduce(function (best, s) {
+        return Math.abs(s - value) < Math.abs(best - value) ? s : best;
+      });
+    }
+    return value;
   }
 
   function karaokeActive() {
@@ -1435,6 +1453,9 @@
     var seq = ++attemptSeq;
     attemptContext = { seq: seq, speed: currentSpeed() };
     PitchDetect.startRecording({
+      // PitchDetect's 3 s cap is sized for 1.0x; a learner reading along at
+      // 0.5x needs twice as long, or the take is cut off mid-word.
+      maxDurationMs: FREE_TAKE_MS / attemptContext.speed,
       onAutoStop: function (trace) {
         handleTrace(trace);
       },
