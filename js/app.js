@@ -629,21 +629,45 @@
 
   // Plays the VOICEVOX reference instead of the browser voice. Falls back by
   // rejecting, so the caller can hand off to ReferenceAudio unchanged.
-  function playCoachReference(word) {
-    var url = Coach.referenceUrl(word, coachStyleId, currentSpeed());
+  // `styleId` defaults to the coach's voice; the static path passes the
+  // voice its pre-rendered clips use, so changing speed never changes speaker.
+  function playCoachReference(word, styleId) {
+    var url = Coach.referenceUrl(word, styleId || coachStyleId, currentSpeed());
     if (!url) return Promise.reject(new Error('no reference url'));
 
     if (!coachReferenceAudio) {
       coachReferenceAudio = new Audio();
       coachReferenceAudio.preload = 'auto';
     }
-    coachReferenceAudio.src = url;
-    return coachReferenceAudio.play();
+    var audio = coachReferenceAudio;
+    audio.src = url;
+    // VOICEVOX already rendered it at the chosen speed. The element is shared
+    // with the static clip, whose playbackRate would otherwise survive the src
+    // change (via defaultPlaybackRate) and slow it down a second time.
+    audio.defaultPlaybackRate = 1;
+    audio.playbackRate = 1;
+    return audio.play();
+  }
+
+  // Off 1.0x with a coach server reachable, VOICEVOX renders the speed itself
+  // (speedScale: the same pitch plan, every length divided by the speed) instead of
+  // the browser time-stretching the 1.0x clip. The static detail's timeline is
+  // the 1.0x one divided by the speed, which is exactly what speedScale does, so
+  // the pitch-accent mode's timing still matches. Without a server (GitHub
+  // Pages) the static clip's pitch-preserving playbackRate is the fallback.
+  function voicevoxSpeedActive() {
+    return coachActive() && Math.abs(currentSpeed() - 1) > 1e-6;
+  }
+
+  function staticHeardStyle() {
+    var manifest = StaticRefs.state.manifest;
+    return (manifest && manifest.heard && manifest.heard[voiceGender()]) || null;
   }
 
   // The pre-generated reference, in the voice the learner picked. Rendered at
-  // 1.0x only: other speeds are the same clip at a pitch-preserving
-  // playbackRate, which the pitch-accent timeline is scaled to match.
+  // 1.0x only: other speeds come from VOICEVOX when a coach server is
+  // reachable (voicevoxSpeedActive), else are the same clip at a
+  // pitch-preserving playbackRate, which the pitch-accent timeline is scaled to match.
   function playStaticReference(word) {
     if (!coachReferenceAudio) {
       coachReferenceAudio = new Audio();
@@ -680,7 +704,12 @@
   // involved, and could overlap a coach clip still playing.
   function playReferenceLeg(word) {
     if (staticRefsActive()) {
-      return playStaticReference(word).catch(function () {
+      var clip = voicevoxSpeedActive()
+        ? playCoachReference(word, staticHeardStyle()).catch(function () {
+          return playStaticReference(word);
+        })
+        : playStaticReference(word);
+      return clip.catch(function () {
         return ReferenceAudio.readyVoices().then(function () {
           return ReferenceAudio.speak(word.reading);
         });

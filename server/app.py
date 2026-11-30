@@ -148,7 +148,7 @@ def _validated_pos(pos: str) -> str:
     return pos
 
 
-_MIN_SPEED, _MAX_SPEED = 0.5, 2.0
+_MIN_SPEED, _MAX_SPEED = 0.25, 2.0
 
 
 def _validated_speed(speed: float) -> float:
