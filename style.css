@@ -344,6 +344,12 @@ main {
   margin-top: 1rem;
 }
 
+/* A hidden card (the unsupported-browser notice) is still a sibling, so the
+   rule above would push the card after it down for nothing. */
+.card[hidden] + .card {
+  margin-top: 0;
+}
+
 button {
   font-family: inherit;
 }
@@ -937,3 +943,452 @@ main.tutorial {
 }
 
 .tutorial-source a { color: var(--accent); }
+
+/* ---- Coach (server-side feedback) ----
+   Only ever visible when the app is served from its own container and the
+   TTS engine answered; on the static deployment these rules match nothing. */
+
+.coach-row {
+  margin: 0.8rem 0 0.2rem;
+  padding: 0.7rem 0.9rem;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent-learner);
+  border-radius: var(--radius);
+  background: var(--card-bg);
+  text-align: left;
+}
+
+.coach-summary {
+  margin: 0;
+  font-size: 0.95rem;
+  line-height: 1.5;
+}
+
+.coach-notes {
+  margin: 0.5rem 0 0;
+  padding-left: 1.1rem;
+  font-size: 0.88rem;
+  line-height: 1.5;
+}
+
+.coach-notes li { margin: 0.25rem 0; }
+
+/* The English restatement is supporting detail next to the Japanese, so it
+   is de-emphasised rather than given equal weight. */
+.coach-notes .coach-note-en {
+  list-style: none;
+  margin-left: -1.1rem;
+  margin-top: 0.5rem;
+  color: #8a8378;
+}
+
+/* The real <input type="file"> is hidden and its label is the button, which
+   is the only way to style a file picker consistently across browsers. */
+.upload-btn {
+  display: inline-block;
+  cursor: pointer;
+}
+
+/* The sentence the learner is asked to say, shown under the coach.
+   Styled as an instruction rather than an error: it is what to do, not
+   something that went wrong. */
+.coach-sentence-hint {
+  margin: 0.4rem 0 0;
+  font-size: 0.85rem;
+  line-height: 1.4;
+  color: var(--accent-dark);
+}
+
+/* What the recogniser heard, shown only when it differs from the target. */
+.coach-notes .coach-note-heard {
+  list-style: none;
+  margin-left: -1.1rem;
+  color: var(--incorrect);
+}
+
+/* ---- Pitch-accent mode (js/karaoke.js) ---- */
+
+:root {
+  --karaoke-bar: rgba(120, 120, 120, 0.28);
+  /* The 0.15 s margins either side of the speech: greyed out and hatched so
+     they do not read as part of the sentence. */
+  --karaoke-margin: rgba(120, 120, 120, 0.22);
+  --karaoke-margin-hatch: rgba(120, 120, 120, 0.4);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --karaoke-bar: rgba(200, 200, 200, 0.22);
+    --karaoke-margin: rgba(0, 0, 0, 0.35);
+    --karaoke-margin-hatch: rgba(200, 200, 200, 0.18);
+  }
+}
+
+.karaoke {
+  position: relative;
+  margin: 12px 0;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.karaoke-countin {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 3.5rem;
+  font-weight: 700;
+  color: var(--accent-learner);
+  pointer-events: none;
+  z-index: 1;
+}
+.karaoke-countin[hidden] { display: none; }
+
+/* The lyric line is the point of the mode: the learner reads the hiragana,
+   not the kanji, so it is large and each mora lights up as it comes due. */
+.karaoke-lyrics {
+  margin: 0 0 8px;
+  font-size: 1.9rem;
+  letter-spacing: 0.08em;
+  text-align: center;
+  line-height: 1.4;
+}
+.k-mora {
+  display: inline-block;
+  padding: 0 0.04em;
+  border-bottom: 3px solid transparent;
+  transition: color 80ms linear, transform 80ms linear;
+}
+.k-mora.k-frame { opacity: 0.6; }
+.k-mora.k-devoiced { text-decoration: underline dotted; text-underline-offset: 0.2em; }
+.k-mora.active {
+  color: var(--accent-learner);
+  border-bottom-color: var(--accent-learner);
+  transform: scale(1.12);
+}
+.k-mora.past { opacity: 0.85; }
+.k-mora.past.hit { color: var(--correct); }
+.k-mora.past.miss { color: var(--incorrect); }
+
+.karaoke-lane {
+  display: block;
+  width: 100%;
+  height: 140px;
+}
+
+.karaoke-timebar {
+  position: relative;
+  height: 10px;
+  margin-top: 8px;
+  border-radius: 5px;
+  overflow: hidden;
+  background: var(--border);
+}
+.kt-zone { position: absolute; top: 0; bottom: 0; }
+.kt-tol { background: var(--karaoke-margin) repeating-linear-gradient(45deg, transparent 0 3px, var(--karaoke-margin-hatch) 3px 6px); }
+.kt-speech { background: rgba(127, 127, 127, 0.15); }
+.kt-fill {
+  position: absolute;
+  left: 0; top: 0; bottom: 0;
+  width: 0;
+  background: var(--accent-learner);
+  opacity: 0.45;
+}
+.kt-cursor {
+  position: absolute;
+  top: -2px; bottom: -2px;
+  width: 3px;
+  margin-left: -1px;
+  background: var(--accent-learner);
+}
+.karaoke-timebar.kt-waiting .kt-cursor { opacity: 0.3; }
+
+.karaoke-result {
+  margin: 8px 0 0;
+  text-align: center;
+  font-weight: 600;
+}
+.karaoke-result.good { color: var(--correct); }
+.karaoke-result.poor { color: var(--incorrect); }
+
+/* While a pitch-accent take runs, the kanji is dimmed so the learner reads the
+   hiragana line rather than reciting from memory. */
+.word-card.karaoke-running .word-text,
+.word-card.karaoke-running .word-reading { opacity: 0.25; }
+
+/* Carrier-frame morae after the scored one (the す of です): shown so the
+   whole sentence's pitch is visible, but faded and dashed because they are
+   never scored. See js/pitch-diagram.js's `context` option. */
+.pitch-dot-context { opacity: 0.45; }
+.pitch-line-context { stroke-dasharray: 2 2; opacity: 0.45; }
+.pitch-kana {
+  font-size: 9px;
+  fill: var(--fg);
+  opacity: 0.75;
+}
+.pitch-kana-context { opacity: 0.4; }
+
+/* ---- Side panel: quick voice choices and the devoicing drill ---------- */
+
+.side-panel {
+  margin-top: 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.side-group {
+  background: var(--card-bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 1rem;
+}
+
+.side-title {
+  margin: 0 0 0.6rem;
+  font-size: 1rem;
+  display: flex;
+  align-items: baseline;
+  gap: 0.5rem;
+}
+
+.side-title span,
+.side-label span {
+  font-size: 0.7rem;
+  font-weight: normal;
+  color: #8a8378;
+}
+
+.side-label {
+  margin: 0.7rem 0 0.35rem;
+  font-size: 0.85rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+}
+
+.side-label:first-of-type { margin-top: 0; }
+
+.side-hint {
+  margin: 0 0 0.6rem;
+  font-size: 0.75rem;
+  color: #8a8378;
+}
+
+.side-hint:last-child { margin: 0.6rem 0 0; }
+
+.shortcut-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.4rem;
+}
+
+.shortcut-btn {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.4rem;
+  padding: 0.55rem 0.7rem;
+  font-size: 0.95rem;
+  font-weight: bold;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--fg);
+  cursor: pointer;
+  min-height: 44px;
+}
+
+.shortcut-btn span {
+  font-size: 0.7rem;
+  font-weight: normal;
+  color: #8a8378;
+}
+
+.shortcut-btn:hover:not(:disabled),
+.shortcut-btn:focus-visible {
+  border-color: var(--accent);
+}
+
+.shortcut-btn.active {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.shortcut-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.shortcut-all {
+  width: 100%;
+  margin-top: 0.4rem;
+}
+
+.side-panel.no-refs .devoicing-group { display: none; }
+
+/* A mora the reference devoices: its vowel is whispered. */
+.devoiced-kana {
+  border-bottom: 2px dotted var(--accent-learner);
+  color: var(--accent-learner);
+}
+
+/* Both voice choices in one compact block: label and its two buttons on
+   one row each. */
+.voice-grid {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 0.45rem 0.6rem;
+}
+
+.voice-label {
+  display: flex;
+  flex-direction: column;
+  font-size: 0.82rem;
+  line-height: 1.2;
+}
+
+.voice-label span {
+  font-size: 0.62rem;
+  color: #8a8378;
+}
+
+.side-group .voice-credit {
+  margin-top: 0.6rem;
+  text-align: right;
+}
+
+.voice-grid .segmented-btn {
+  padding: 0.4rem 0.2rem;
+  font-size: 0.82rem;
+  white-space: nowrap;
+}
+
+/* ---- Accent-type filter (left panel) ---------------------------------- */
+
+.accent-panel { margin-top: 1rem; }
+.accent-panel[hidden] { display: none; }
+
+.accent-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.accent-btn {
+  align-items: center;
+  justify-content: flex-start;
+  text-align: left;
+}
+
+.accent-btn .accent-name {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  font-size: 0.95rem;
+  font-weight: bold;
+  color: inherit;
+}
+
+.accent-btn .accent-name span {
+  font-size: 0.68rem;
+  font-weight: normal;
+  color: #8a8378;
+}
+
+.accent-btn .shortcut-count { margin-left: auto; }
+
+.accent-shape {
+  flex: none;
+  width: 40px;
+  height: 15px;
+  overflow: visible;
+}
+.accent-shape polyline {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  opacity: 0.6;
+}
+.accent-shape circle { fill: currentColor; }
+.accent-shape circle.particle {
+  fill: var(--bg);
+  stroke: currentColor;
+  stroke-width: 1.4;
+}
+
+/* Medium screens: the card on the left, both panels stacked beside it. */
+@media (min-width: 900px) {
+  /* The header spans the columns, so the title and the menu button line
+     up with the card and the panels below them. */
+  .app-header {
+    max-width: 800px;
+  }
+  main {
+    max-width: 800px;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 260px;
+    gap: 1rem;
+    align-items: start;
+  }
+  main > #unsupported-notice,
+  main > #quiz { grid-column: 1; grid-row: 1 / span 2; }
+  .accent-panel {
+    grid-column: 2;
+    grid-row: 1;
+    margin-top: 0;
+  }
+  .side-panel {
+    grid-column: 2;
+    grid-row: 2;
+    margin-top: 0;
+  }
+}
+
+/* Wide screens: accent type on the left, the card, voices and devoicing on
+   the right -- the two filters either side of what they choose. */
+@media (min-width: 1180px) {
+  .app-header {
+    max-width: 1100px;
+  }
+  main {
+    max-width: 1100px;
+    grid-template-columns: 230px minmax(0, 1fr) 260px;
+  }
+  main > #unsupported-notice,
+  main > #quiz { grid-column: 2; grid-row: 1; }
+  /* The two side columns are the same height: both stretch to the row, and
+     the last box in each grows to fill it, so their bottoms line up. */
+  .accent-panel,
+  .side-panel {
+    grid-row: 1;
+    align-self: stretch;
+    display: flex;
+    flex-direction: column;
+    gap: 1rem;
+  }
+  .accent-panel > .side-group,
+  .side-panel > .devoicing-group {
+    flex: 1;
+  }
+  /* Without the references the devoicing drill is hidden; then the voices
+     box is the one that fills. */
+  .side-panel.no-refs > .side-group:first-child { flex: 1; }
+  .accent-panel { grid-column: 1; }
+  .side-panel { grid-column: 3; }
+}
+
+.side-credit,
+.about-credit {
+  margin: 0;
+  font-size: 0.7rem;
+  color: #8a8378;
+  text-align: center;
+}
+
+.about-credit span {
+  display: block;
+}
+

@@ -67,6 +67,14 @@ const PitchDiagram = (function () {
   //     exactly one entry per mora with nothing appended).
   //   - label: aria-label text for the <svg> (default: derived from the
   //     level sequence).
+  //   - context: how many entries at the END of `levels` are unscored
+  //     context -- the rest of a carrier frame after its first mora (the す
+  //     of です, the と of こと). Drawn smaller, faded and joined by a dashed
+  //     line, so the learner sees the whole sentence's pitch while it stays
+  //     obvious which dots are judged. Default 0 (the static app never
+  //     passes it, so its diagrams are unchanged).
+  //   - kana: optional array of mora labels, one per entry, drawn under the
+  //     dots. Adds 12px of height.
   //
   // 'unclear' level handling (a third state, distinct from 'H'/'L', used
   // by js/mora-segment.js for morae where no voiced pitch was detected):
@@ -91,29 +99,47 @@ const PitchDiagram = (function () {
     const midY = 12;
     const bottomY = 18;
     const width = padX * 2 + stepX * levels.length;
-    const height = 24;
-    const wordMoraCount = hasTrailing ? levels.length - 1 : levels.length;
+    const kana = Array.isArray(opts.kana) ? opts.kana : null;
+    const height = kana ? 36 : 24;
+    const contextCount = Math.max(0, Math.min(opts.context | 0, levels.length - 1));
+    const scoredLen = levels.length - contextCount;
+    const wordMoraCount = hasTrailing ? scoredLen - 1 : scoredLen;
 
     const xAt = (i) => padX + stepX * i;
     const yAt = (level) => (level === 'H' ? topY : level === 'L' ? bottomY : midY);
 
-    const path = levels.map((level, i) => `${i === 0 ? 'M' : 'L'}${xAt(i)},${yAt(level)}`).join(' ');
+    const path = levels.slice(0, scoredLen)
+      .map((level, i) => `${i === 0 ? 'M' : 'L'}${xAt(i)},${yAt(level)}`).join(' ');
+    // The context continues from the last scored dot, dashed.
+    const contextPath = contextCount
+      ? levels.slice(scoredLen - 1)
+        .map((level, k) => `${k === 0 ? 'M' : 'L'}${xAt(scoredLen - 1 + k)},${yAt(level)}`).join(' ')
+      : '';
 
     const dots = levels.map((level, i) => {
-      const isTrailing = hasTrailing && i >= wordMoraCount;
+      const isContext = i >= scoredLen;
+      const isTrailing = !isContext && hasTrailing && i >= wordMoraCount;
       const isUnclear = level === 'unclear';
       const classes = ['pitch-dot', `pitch-dot-${variant}`];
       if (isTrailing) classes.push('pitch-dot-trailing');
+      if (isContext) classes.push('pitch-dot-context');
       if (isUnclear) classes.push('pitch-dot-unclear');
-      const r = isUnclear ? 2 : (isTrailing ? 2.5 : 3);
+      const r = isUnclear || isContext ? 2 : (isTrailing ? 2.5 : 3);
       return `<circle cx="${xAt(i)}" cy="${yAt(level)}" r="${r}" class="${classes.join(' ')}" />`;
     }).join('');
+
+    const esc = (text) => String(text).replace(/&/g, '&amp;').replace(/</g, '&lt;');
+    const labels = kana ? kana.map((text, i) =>
+      `<text x="${xAt(i)}" y="${height - 2}" class="pitch-kana${i >= scoredLen ? ' pitch-kana-context' : ''}" text-anchor="middle">${esc(text)}</text>`
+    ).join('') : '';
 
     const label = opts.label != null ? opts.label : levels.join('');
     const labelAttr = String(label).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
 
     return `<svg class="pitch-plot pitch-plot-${variant}" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" role="img" aria-label="${labelAttr}">` +
-      `<path d="${path}" class="pitch-line pitch-line-${variant}" fill="none" />${dots}</svg>`;
+      `<path d="${path}" class="pitch-line pitch-line-${variant}" fill="none" />` +
+      (contextPath ? `<path d="${contextPath}" class="pitch-line pitch-line-${variant} pitch-line-context" fill="none" />` : '') +
+      `${dots}${labels}</svg>`;
   }
 
   return { moraSplit, pitchLevels, renderSVG };

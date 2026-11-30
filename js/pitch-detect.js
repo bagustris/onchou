@@ -58,7 +58,17 @@
   // first, per the spec's "max duration auto-stop, e.g. 3s" suggestion.
   var MAX_DURATION_MS = 3000;
 
+  // With a pre-roll (opts.preRollMs), how long before frame time zero the
+  // MediaRecorder is started. A setTimeout can fire late; starting early
+  // means it never cuts into the bar, and the measured head start is
+  // reported by recordingOffsetMs().
+  var RECORDER_HEAD_START_MS = 100;
+
   var state = null; // set while a recording is in progress; null otherwise
+
+  function nowMs() {
+    return typeof performance !== 'undefined' ? performance.now() : Date.now();
+  }
 
   // Candidate containers for the playback tap, best-first. The F0 analysis
   // never touches this recording -- it exists only so the learner can hear
@@ -273,6 +283,14 @@
     // 'already-recording' until (or unless) getUserMedia resolved.
     var slot = state;
 
+    // Both paths keep the browser's default processing (noise suppression,
+    // echo cancellation, gain control). Turning it off for the pitch-accent mode was
+    // tried: the live tracker liked it, but the same stream is what the
+    // MediaRecorder sends to the coach, and without noise suppression the
+    // quiet tail after the speech survived the server's -40 dB trim, made the
+    // take look 1.3x longer than the reference, and got its alignment
+    // rejected. The pitch-accent mode handles onset glitches itself instead (see
+    // OUTLIER_ST in js/karaoke.js).
     return root.navigator.mediaDevices.getUserMedia({ audio: true }).then(
       function (stream) {
         var AudioCtx = root.AudioContext || root.webkitAudioContext;
@@ -296,12 +314,22 @@
         var audioChunks = [];
         var recorder = null;
         var audioDelivered = false;
+        var recorderStartedAt = null;
 
         function deliverAudio(blob) {
           if (!onAudio || audioDelivered) return;
           audioDelivered = true;
           onAudio(blob && blob.size > 0 ? blob : null);
         }
+
+        // opts.preRollMs: the mic is open but nothing is kept for this long
+        // (the pitch-accent mode's count-in). Frames before it are dropped, frame time
+        // zero is its end, and elapsedMs() reads negative until then. The mic
+        // still opens up front: a fresh stream's first few hundred ms carry
+        // the device's start-up click and the gain control settling, which
+        // the tracker heard as voice and the pitch-accent mode took for an early start.
+        var preRollMs = (typeof opts.preRollMs === 'number' && opts.preRollMs > 0) ? opts.preRollMs : 0;
+        var recorderTimeoutId = null;
 
         var MediaRecorderCtor = mediaRecorderCtor();
         if (onAudio && MediaRecorderCtor) {
@@ -322,25 +350,170 @@
             // callback, or app.js would wait forever for playback that is
             // never coming.
             recorder.onerror = function () { deliverAudio(null); };
-            recorder.start();
+            // With a pre-roll the recorder is started by startRecorderLater(),
+            // once frame time zero is known.
+            if (!preRollMs) {
+              recorder.start();
+              recorderStartedAt = nowMs();
+            }
           } catch (e) {
             recorder = null;
           }
         }
-        var startTime = (typeof performance !== 'undefined' ? performance.now() : Date.now());
+
+        function startRecorderNow() {
+          recorderTimeoutId = null;
+          if (stopped || !recorder || recorder.state !== 'inactive') return;
+          try {
+            recorder.start();
+            recorderStartedAt = nowMs();
+          } catch (e) {
+            recorder = null;
+            deliverAudio(null);
+          }
+        }
+
+        // Starts the recorder a little before frame time zero, so a late
+        // timer never cuts off the start of the bar. recordingOffsetMs()
+        // reports the measured head start, which is what the server needs.
+        function startRecorderLater() {
+          if (!preRollMs || !recorder) return;
+          var due = clockZeroAt + preRollMs - RECORDER_HEAD_START_MS - nowMs();
+          recorderTimeoutId = setTimeout(startRecorderNow, Math.max(0, due));
+        }
+        var startTime = nowMs();
         var intervalId = null;
         var stopTimeoutId = null;
         var stopped = false;
+
+        // Optional streaming path, used by the pitch-accent mode (see
+        // js/live-pitch.js). `opts.tracker(sampleRate)` returns an object
+        // whose push(samples) yields {tMs, hz} frames; when one is given the
+        // capture switches from polling the AnalyserNode to a sample tap, so
+        // every sample is analysed exactly once and frame times come from the
+        // sample clock. Without it, nothing below changes.
+        var trackerFactory = typeof opts.tracker === 'function' ? opts.tracker : null;
+        var onFrame = typeof opts.onFrame === 'function' ? opts.onFrame : null;
+        var maxDurationMs = (typeof opts.maxDurationMs === 'number' && opts.maxDurationMs > 0)
+          ? opts.maxDurationMs : MAX_DURATION_MS;
+        var tapNode = null;
+        var tapSink = null;
+        // Which clock frame times are on: 'wall' (performance.now() from
+        // startTime, the polling path) or 'audio' (ctx.currentTime from the
+        // moment the tap connected). elapsedMs() reads the same clock the
+        // frames use, so a caller animating a cursor stays in step with them.
+        var clock = 'wall';
+        var clockZeroCtx = 0;
+        var clockZeroAt = startTime;
+
+        function emit(frame) {
+          if (preRollMs) {
+            if (frame.tMs < preRollMs) return;
+            frame = { tMs: frame.tMs - preRollMs, hz: frame.hz, rms: frame.rms };
+          }
+          trace.push(frame);
+          if (onFrame) {
+            // A throwing caller must not kill the capture loop mid-take.
+            try { onFrame(frame); } catch (e) { /* ignore */ }
+          }
+        }
 
         function captureFrame() {
           if (stopped) return;
           analyser.getFloatTimeDomainData(timeDomainBuf);
           var hz = estimatePitch(timeDomainBuf, ctx.sampleRate);
-          var tMs = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - startTime;
-          trace.push({ tMs: tMs, hz: hz, rms: frameRms(timeDomainBuf) });
+          var tMs = nowMs() - startTime;
+          emit({ tMs: tMs, hz: hz, rms: frameRms(timeDomainBuf) });
         }
 
-        intervalId = setInterval(captureFrame, HOP_MS);
+        function startPolling() {
+          if (intervalId === null && !stopped) intervalId = setInterval(captureFrame, HOP_MS);
+        }
+
+        // Connects the sample tap. Resolves once samples are flowing (or the
+        // polling fallback has been started instead); never rejects, because
+        // any failure here has a working answer -- the old path.
+        function startTap() {
+          var tracker = null;
+          try { tracker = trackerFactory(ctx.sampleRate); } catch (e) { tracker = null; }
+          if (!tracker || typeof tracker.push !== 'function') {
+            startPolling();
+            return Promise.resolve();
+          }
+
+          function consume(samples) {
+            if (stopped) return;
+            var frames = tracker.push(samples);
+            for (var i = 0; i < frames.length; i++) emit({ tMs: frames[i].tMs, hz: frames[i].hz });
+          }
+
+          // Chrome only pulls audio through nodes that reach the destination,
+          // so the tap is connected onward -- through a muted gain, or the
+          // learner would hear their own microphone.
+          tapSink = ctx.createGain();
+          tapSink.gain.value = 0;
+          tapSink.connect(ctx.destination);
+
+          function goLive(node) {
+            tapNode = node;
+            clock = 'audio';
+            clockZeroCtx = ctx.currentTime;
+            clockZeroAt = nowMs();
+          }
+
+          function viaScriptProcessor() {
+            if (stopped) return Promise.resolve();
+            if (typeof ctx.createScriptProcessor !== 'function') return Promise.reject(new Error('no tap'));
+            // Deprecated, but the only sample-exact tap on browsers without
+            // AudioWorklet, and still universally implemented.
+            var node = ctx.createScriptProcessor(1024, 1, 1);
+            node.onaudioprocess = function (e) {
+              consume(new Float32Array(e.inputBuffer.getChannelData(0)));
+            };
+            source.connect(node);
+            node.connect(tapSink);
+            goLive(node);
+            return Promise.resolve();
+          }
+
+          var worklet = (ctx.audioWorklet && typeof root.AudioWorkletNode === 'function')
+            ? ctx.audioWorklet.addModule('js/pcm-tap-worklet.js').then(function () {
+              if (stopped) return;
+              var node = new root.AudioWorkletNode(ctx, 'onchou-pcm-tap', {
+                numberOfInputs: 1,
+                numberOfOutputs: 1,
+                channelCount: 1,
+                channelCountMode: 'explicit',
+              });
+              node.port.onmessage = function (e) { consume(e.data); };
+              source.connect(node);
+              node.connect(tapSink);
+              goLive(node);
+            })
+            : Promise.reject(new Error('no AudioWorklet'));
+
+          return worklet
+            .catch(viaScriptProcessor)
+            .catch(function () { startPolling(); });
+        }
+
+        function elapsedMs() {
+          if (clock === 'audio') return Math.max(0, (ctx.currentTime - clockZeroCtx) * 1000) - preRollMs;
+          return nowMs() - startTime - preRollMs;
+        }
+
+        // How much audio the MediaRecorder had already captured when frame
+        // time zero began. The pitch-accent mode tells the server where in the
+        // *recording* speech was cued, and the recording starts a little
+        // before frame time zero: before the tap without a pre-roll
+        // (addModule is asynchronous), RECORDER_HEAD_START_MS before the end
+        // of the pre-roll with one.
+        function recordingOffsetMs() {
+          if (recorderStartedAt === null) return 0;
+          return Math.max(0, clockZeroAt + preRollMs - recorderStartedAt);
+        }
+
+        if (!trackerFactory) startPolling();
         stopTimeoutId = setTimeout(function () {
           // Auto-stop at MAX_DURATION_MS -- a normal path, not an error: the
           // spec's UI flow treats hitting the max duration the same as the
@@ -365,13 +538,14 @@
           teardown();
           state = null;
           if (typeof opts.onAutoStop === 'function') opts.onAutoStop(trace.slice());
-        }, MAX_DURATION_MS);
+        }, maxDurationMs);
 
         function teardown() {
           if (stopped) return;
           stopped = true;
           if (intervalId !== null) clearInterval(intervalId);
           if (stopTimeoutId !== null) clearTimeout(stopTimeoutId);
+          if (recorderTimeoutId !== null) clearTimeout(recorderTimeoutId);
           // Stop the recorder BEFORE the tracks it reads: killing the tracks
           // first can end the take without a final flush on some
           // implementations, losing the last chunk (or all of it, for a very
@@ -388,6 +562,12 @@
             deliverAudio(null);
           }
           stream.getTracks().forEach(function (track) { track.stop(); });
+          if (tapNode) {
+            try { tapNode.disconnect(); } catch (e) { /* ignore */ }
+            if (tapNode.port) tapNode.port.onmessage = null;
+            tapNode.onaudioprocess = null;
+          }
+          if (tapSink) { try { tapSink.disconnect(); } catch (e) { /* ignore */ } }
           try { source.disconnect(); } catch (e) { /* ignore */ }
           try { ctx.close(); } catch (e) { /* ignore */ }
         }
@@ -418,7 +598,12 @@
             teardown: teardown,
             isStopped: function () { return stopped; },
             onAutoStop: typeof opts.onAutoStop === 'function' ? opts.onAutoStop : null,
+            elapsedMs: elapsedMs,
+            recordingOffsetMs: recordingOffsetMs,
           };
+          // Frame time zero is fixed by now (the tap is live), so the
+          // recorder's start can be scheduled against it.
+          startRecorderLater();
           return true;
         }
 
@@ -430,7 +615,7 @@
         // "frame capture has begun".
         if (ctx.state === 'suspended') {
           return ctx.resume().then(
-            function () { return begin(); },
+            function () { return (trackerFactory ? startTap() : Promise.resolve()).then(begin); },
             function (err) {
               // Release the reserved slot -- otherwise a rejected resume()
               // would leave `state` wedged as the {pending: true} placeholder
@@ -443,6 +628,7 @@
             }
           );
         }
+        if (trackerFactory) return startTap().then(begin);
         return begin();
       },
       function (err) {
@@ -459,6 +645,18 @@
         return Promise.reject({ type: 'unknown', message: (err && err.message) || 'Could not start recording.' });
       }
     );
+  }
+
+  // Milliseconds since frame time zero of the live recording, on the same
+  // clock its frames are stamped with; null when nothing is recording. Lets
+  // the pitch-accent mode drive its cursor from the audio clock instead of from a
+  // second, drifting timer of its own.
+  function elapsedMs() {
+    return state && typeof state.elapsedMs === 'function' ? state.elapsedMs() : null;
+  }
+
+  function recordingOffsetMs() {
+    return state && typeof state.recordingOffsetMs === 'function' ? state.recordingOffsetMs() : 0;
   }
 
   function stopRecording() {
@@ -491,6 +689,8 @@
     playbackSupported: playbackSupported,
     startRecording: startRecording,
     stopRecording: stopRecording,
+    elapsedMs: elapsedMs,
+    recordingOffsetMs: recordingOffsetMs,
     // Exposed for testing the pure estimator against synthetic signals.
     _estimatePitch: estimatePitch,
     _frameRms: frameRms,
