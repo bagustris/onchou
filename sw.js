@@ -1,4 +1,4 @@
-const CACHE_VERSION = 'onchou-v25';
+const CACHE_VERSION = 'onchou-v26';
 // Every app on this origin shares CacheStorage: only ever delete our own caches.
 const CACHE_PREFIX = 'onchou-';
 
@@ -26,7 +26,11 @@ const CORE_ASSETS = [
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE_VERSION).then((cache) => cache.addAll(CORE_ASSETS))
+    // cache: 'reload' skips the HTTP cache: otherwise a new version could
+    // precache a stale index.html, which navigations below never revalidate.
+    caches.open(CACHE_VERSION).then((cache) =>
+      cache.addAll(CORE_ASSETS.map((url) => new Request(url, { cache: 'reload' })))
+    )
   );
   self.skipWaiting();
 });

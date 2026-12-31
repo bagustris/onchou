@@ -206,8 +206,13 @@
   // could end up speaking the wrong word.
   function playReference() {
     if (!currentWord) return;
-    var reading = currentWord.reading + (particleModeForWord ? PARTICLE_MORA : '');
+    var word = currentWord;
+    var reading = word.reading + (particleModeForWord ? PARTICLE_MORA : '');
     ReferenceAudio.readyVoices().then(function () {
+      // Recording started, or the word changed, during that wait: cancel()
+      // had nothing to stop yet, so speaking now would be picked up by the
+      // mic, or play the old word over the new one.
+      if (recordingActive || word !== currentWord) return;
       return ReferenceAudio.speak(reading);
     }).catch(function (err) {
       els.playBtnNote.hidden = false;
